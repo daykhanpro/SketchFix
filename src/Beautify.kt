@@ -185,7 +185,15 @@ internal object Beautify {
     }
 
     // ---------- main entry ----------
-    fun stroke(input: List<Offset>): List<Offset>? {
+
+    /** Result of vectorizing: dense points (for the helpers) + exact lines/Bezier curves. */
+    class Vec(val points: List<Offset>, val segs: List<Seg>)
+
+    private fun bzSeg(b: Array<Offset>) = Seg(b[0], b[1], b[2], b[3])
+
+    fun stroke(input: List<Offset>): List<Offset>? = strokeVec(input)?.points
+
+    fun strokeVec(input: List<Offset>): Vec? {
         if (input.size < 6) return null
         val total = pathLen(input)
         if (total < 30f) return null
@@ -206,8 +214,10 @@ internal object Beautify {
             val t0 = norm(pts[1] - pts[n - 1]); val th = norm(pts[h + 1] - pts[h - 1])
             val s0 = pts.subList(0, h + 1)
             val s1 = pts.subList(h, n) + pts[0]
-            val out = sample(fit(s0, errB, t0, -th)) + sample(fit(s1, errB, th, -t0)).drop(1)
-            return out + out.first()
+            val b0 = fit(s0, errB, t0, -th)
+            val b1 = fit(s1, errB, th, -t0)
+            val out = sample(b0) + sample(b1).drop(1)
+            return Vec(out + out.first(), (b0 + b1).map { bzSeg(it) })
         }
 
         // segments between breakpoints
@@ -248,17 +258,49 @@ internal object Beautify {
         }
 
         val out = ArrayList<Offset>()
+        val sg = ArrayList<Seg>()
         for (k in 0 until m) {
             val a = v[k]; val b = v[endIdx(k)]
-            val piece: List<Offset> = if (isLine[k]) listOf(a, b) else {
+            val piece: List<Offset>
+            if (isLine[k]) {
+                piece = listOf(a, b)
+                sg.add(Seg(a, null, null, b))
+            } else {
                 val sp = segs[k].toMutableList()
                 sp[0] = a; sp[sp.lastIndex] = b
-                sample(fit(sp, errB))
+                val bz = fit(sp, errB)
+                piece = sample(bz)
+                for (q in bz) sg.add(bzSeg(q))
             }
             if (out.isEmpty()) out.addAll(piece) else out.addAll(piece.drop(1))
         }
         if (closed) out.add(out.first())
-        return if (out.size >= 2) out else null
+        return if (out.size >= 2 && sg.isNotEmpty()) Vec(out, sg) else null
+    }
+
+    /**
+     * Light fit for any polyline (hand drawn stroke, letters ...): keeps corners,
+     * turns the rest into cubic curves with ~1 px tolerance. No snapping, no big changes.
+     */
+    fun fitFree(input: List<Offset>): List<Seg> {
+        if (input.size < 2) return emptyList()
+        val total = pathLen(input)
+        val whole = listOf(Seg(input.first(), null, null, input.last()))
+        if (input.size < 4 || total < 6f) return whole
+        val step = (total / 80f).coerceIn(2f, 4f)
+        var pts = resample(input, step)
+        if (pts.size < 4) return whole
+        pts = smooth(pts, false, 1)
+        val wi = max(3, (max(10f, total * 0.03f).coerceAtMost(24f) / step).roundToInt())
+        val cs = corners(pts, false, wi)
+        val bp = listOf(0) + cs.filter { it in 1 until pts.size - 1 } + listOf(pts.size - 1)
+        val out = ArrayList<Seg>()
+        for (k in 0 until bp.size - 1) {
+            val sp = pts.subList(bp[k], bp[k + 1] + 1)
+            if (sp.size < 2) continue
+            for (b in fit(sp, 1.3f)) out.add(bzSeg(b))
+        }
+        return if (out.isEmpty()) whole else out
     }
 
     /** Connects endpoints of different strokes that are close to each other. */
@@ -271,6 +313,20 @@ internal object Beautify {
                 if (dist(a, b) in 0.01f..r) { val mid = (a + b) / 2f; pts[i][ei] = mid; pts[j][ej] = mid }
             }
         }
-        return strokes.mapIndexed { k, s -> s.copy(points = pts[k]) }
+        return strokes.mapIndexed { k, s ->
+            val np = pts[k]
+            val sg = s.segs
+            if (np.size < 2 || sg == null || sg.isEmpty()) InkStroke(np, s.color, s.width)
+            else {
+                val ns = sg.toMutableList()
+                val ds = np.first() - sg.first().a
+                val f = ns[0]
+                ns[0] = Seg(np.first(), f.c1?.let { it + ds }, f.c2, f.b)
+                val de = np.last() - sg.last().b
+                val l = ns[ns.lastIndex]
+                ns[ns.lastIndex] = Seg(l.a, l.c1, l.c2?.let { it + de }, np.last())
+                InkStroke(np, s.color, s.width, ns)
+            }
+        }
     }
 }
