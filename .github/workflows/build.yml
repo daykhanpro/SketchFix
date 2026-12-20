@@ -1,0 +1,33 @@
+name: Build SketchFix Release APK
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+      - name: Download Quick Draw model (GitHub internet, no manual upload)
+        run: |
+          mkdir -p assets
+          H=https://huggingface.co/1starun8-research/quickdraw-345-tflite/resolve/main
+          [ -f assets/quickdraw_model.tflite ] || curl -fL --retry 3 -o assets/quickdraw_model.tflite $H/quickdraw_model.tflite
+          [ -f assets/labels.txt ] || curl -fL --retry 3 -o assets/labels.txt $H/labels.txt
+          ls -l assets
+      - name: Create signing key
+        run: keytool -genkeypair -keystore release.jks -alias key -keyalg RSA -keysize 2048 -validity 10000 -storepass android123 -keypass android123 -dname "CN=SketchFix"
+      - name: Build release APK
+        run: gradle --no-daemon assembleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SketchFix-Release-APK
+          path: build/outputs/apk/release/*.apk
+          if-no-files-found: error
