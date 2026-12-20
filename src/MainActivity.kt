@@ -19,7 +19,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -67,6 +71,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -75,8 +80,11 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -97,8 +105,8 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
-
-internal data class InkStroke(val points: List<Offset>, val color: Int, val width: Float)
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 private class Suggest(val stroke: InkStroke, val pts: List<Offset>, val name: String)
 
@@ -202,7 +210,7 @@ private fun NavTab(ic: Ic, label: String, selected: Boolean, onClick: () -> Unit
 }
 
 @Composable
-private fun Seg(items: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+private fun SegBar(items: List<String>, selected: Int, onSelect: (Int) -> Unit) {
     Row(Modifier.fillMaxWidth().background(Color(0xFFEEF0F4), RoundedCornerShape(12.dp)).padding(3.dp)) {
         items.forEachIndexed { i, t ->
             val on = i == selected
@@ -254,8 +262,10 @@ private fun SketchFixScreen() {
     val activity = LocalContext.current as ComponentActivity
     val haptic = LocalHapticFeedback.current
     val file = remember { File(activity.filesDir, "sketch.txt") }
+    val savedText = remember { runCatching { file.readText() }.getOrDefault("") }
+    val savedPage = remember { parsePage(savedText) }
 
-    var strokes by remember { mutableStateOf(runCatching { parseStrokes(file.readText()) }.getOrDefault(emptyList())) }
+    var strokes by remember { mutableStateOf(parseStrokes(savedText)) }
     var original by remember { mutableStateOf<List<InkStroke>?>(null) }
     var current by remember { mutableStateOf(listOf<Offset>()) }
     var undo by remember { mutableStateOf(listOf<List<InkStroke>>()) }
@@ -267,8 +277,15 @@ private fun SketchFixScreen() {
     var showOriginal by remember { mutableStateOf(false) }
     var transparent by remember { mutableStateOf(false) }
     var bg by remember { mutableStateOf<ImageBitmap?>(null) }
-    var canvasW by remember { mutableIntStateOf(900) }
-    var canvasH by remember { mutableIntStateOf(1200) }
+    var viewW by remember { mutableIntStateOf(0) }
+    var viewH by remember { mutableIntStateOf(0) }
+    var pageW by remember { mutableIntStateOf(savedPage?.first ?: 0) }
+    var pageH by remember { mutableIntStateOf(savedPage?.second ?: 0) }
+    var zoom by remember { mutableFloatStateOf(1f) }
+    var pan by remember { mutableStateOf(Offset.Zero) }
+    var fitted by remember { mutableStateOf(false) }
+    var pageDialog by remember { mutableStateOf(false) }
+    var pngScale by remember { mutableIntStateOf(1) }
     val erasedFlag = remember { booleanArrayOf(false) }
     var harpMode by remember { mutableStateOf(HarpMode.UPPER) }
     var nusga by remember { mutableFloatStateOf(0.55f) }
@@ -299,8 +316,13 @@ private fun SketchFixScreen() {
         }
     }
 
-    LaunchedEffect(strokes) {
-        withContext(Dispatchers.IO) { runCatching { file.writeText(serializeStrokes(strokes)) } }
+    // shape recognition works in screen pixels, so zoom does not change the result
+    fun recog(pts: List<Offset>): List<Offset>? =
+        ShapeFix.recognize(pts.map { it * zoom })?.map { it / zoom }
+
+    LaunchedEffect(strokes, pageW, pageH) {
+        val snapshot = strokes; val pw = pageW; val ph = pageH
+        withContext(Dispatchers.IO) { runCatching { file.writeText("P $pw $ph\n" + serializeStrokes(snapshot)) } }
     }
 
     // hold the finger still at the end of a stroke -> perfect shape
@@ -308,7 +330,7 @@ private fun SketchFixScreen() {
         while (drawing) {
             delay(100)
             if (snapPts == null && current.size > 8 && System.currentTimeMillis() - lastMove > 550) {
-                val r = ShapeFix.recognize(current)
+                val r = recog(current)
                 if (r != null) {
                     snapPts = r
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -336,7 +358,7 @@ private fun SketchFixScreen() {
     fun runSmooth() {
         if (strokes.isEmpty()) { toast("Ilki bir zat cyz."); return }
         saveUndo(); original = strokes
-        strokes = strokes.map { it.copy(points = Smoother.smooth(it.points, strength)) }
+        strokes = strokes.map { it.withPoints(Smoother.smooth(it.points, strength)) }
         showOriginal = false; suggest = null
         toast("Cyzyklar tekizlendi.")
     }
@@ -344,7 +366,7 @@ private fun SketchFixScreen() {
         var n = 0
         val res = strokes.map { s ->
             val r = ShapeFix.recognize(s.points)
-            if (r != null) { n++; s.copy(points = r) } else s
+            if (r != null) { n++; s.withPoints(r, segsFromShape(r)) } else s
         }
         if (n == 0) toast("Sekil tapylmady (cyzyk, tegelek, uburc, gonuburc).")
         else { saveUndo(); original = strokes; strokes = res; showOriginal = false; suggest = null; toast("$n sekil duzedildi.") }
@@ -352,7 +374,12 @@ private fun SketchFixScreen() {
     fun runMagic() {
         if (strokes.isEmpty()) { toast("Ilki bir zat cyz."); return }
         val res = strokes.map { st ->
-            st.copy(points = ShapeFix.recognize(st.points) ?: Beautify.stroke(st.points) ?: st.points)
+            val sh = ShapeFix.recognize(st.points)
+            if (sh != null) st.withPoints(sh, segsFromShape(sh))
+            else {
+                val v = Beautify.strokeVec(st.points)
+                if (v != null) st.withPoints(v.points, v.segs) else st
+            }
         }.let { Beautify.joinEnds(it) }
         saveUndo(); original = strokes; strokes = res; showOriginal = false; suggest = null
         toast("Wektor: cyzyklar, egriler we burclar duzedildi.")
@@ -370,7 +397,7 @@ private fun SketchFixScreen() {
         }
     }
     fun eraseAt(p: Offset) {
-        val kept = strokes.filter { !hit(it, p, 24f + it.width / 2) }
+        val kept = strokes.filter { !hit(it, p, 24f / zoom + it.width / 2) }
         if (kept.size != strokes.size) {
             if (!erasedFlag[0]) { saveUndo(); erasedFlag[0] = true }
             strokes = kept
@@ -379,16 +406,22 @@ private fun SketchFixScreen() {
     fun pick(i: Int) {
         if (sheetOpen && tab == i) sheetOpen = false else { tab = i; sheetOpen = true }
     }
+    fun fitView() {
+        if (pageW <= 0 || pageH <= 0 || viewW <= 0 || viewH <= 0) return
+        val z = min(viewW.toFloat() / pageW, viewH.toFloat() / pageH) * 0.94f
+        zoom = z
+        pan = Offset((viewW - pageW * z) / 2f, (viewH - pageH * z) / 2f)
+    }
 
     val svgLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/svg+xml")) { uri: Uri? ->
         if (uri != null) runCatching {
-            val xml = buildSvg(displayed(), canvasW, canvasH, transparent)
+            val xml = buildSvg(displayed(), pageW, pageH, transparent)
             activity.contentResolver.openOutputStream(uri)!!.use { it.write(xml.toByteArray()) }
         }.onSuccess { toast("SVG saklandy.") }.onFailure { toast("SVG saklanmady.") }
     }
     val pngLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri: Uri? ->
         if (uri != null) runCatching {
-            val bmp = buildBitmap(displayed(), canvasW, canvasH, transparent)
+            val bmp = buildBitmap(displayed(), pageW, pageH, transparent, pngScale.toFloat())
             activity.contentResolver.openOutputStream(uri)!!.use { check(bmp.compress(Bitmap.CompressFormat.PNG, 100, it)) }
             bmp.recycle()
         }.onSuccess { toast("PNG saklandy.") }.onFailure { toast("PNG saklanmady.") }
@@ -419,6 +452,10 @@ private fun SketchFixScreen() {
                         onClick = { menuOpen = false; transparent = !transparent; toast(if (transparent) "Eksport: ayna fon." else "Eksport: ak fon.") }
                     )
                     DropdownMenuItem(
+                        text = { Text("Kanwa olcegi") },
+                        onClick = { menuOpen = false; pageDialog = true }
+                    )
+                    DropdownMenuItem(
                         text = { Text("Arassala") },
                         onClick = { menuOpen = false; confirmClear = true }
                     )
@@ -435,53 +472,93 @@ private fun SketchFixScreen() {
             Card(
                 Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 4.dp),
                 shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.White)
+                colors = CardDefaults.cardColors(containerColor = Color(0xFFE6E8ED))
             ) {
                 Box(Modifier.fillMaxSize()) {
                     Canvas(
                         Modifier.fillMaxSize()
-                            .onSizeChanged { canvasW = it.width.coerceAtLeast(1); canvasH = it.height.coerceAtLeast(1) }
+                            .onSizeChanged {
+                                viewW = it.width.coerceAtLeast(1); viewH = it.height.coerceAtLeast(1)
+                                if (pageW <= 0 || pageH <= 0) { pageW = viewW; pageH = viewH }
+                                if (!fitted) { fitted = true; fitView() }
+                            }
                             .pointerInput(Unit) {
-                                detectDragGestures(
-                                    onDragStart = {
-                                        if (!showOriginal) {
-                                            suggest = null
-                                            if (eraser) { erasedFlag[0] = false; eraseAt(it) }
-                                            else { current = listOf(it); snapPts = null; drawing = true; lastMove = System.currentTimeMillis() }
-                                        }
-                                    },
-                                    onDrag = { change, _ ->
-                                        if (!showOriginal) {
-                                            if (eraser) eraseAt(change.position)
-                                            else if (snapPts == null) { current = current + change.position; lastMove = System.currentTimeMillis() }
-                                        }
-                                    },
-                                    onDragEnd = {
-                                        if (!eraser && drawing) {
-                                            val pts = snapPts ?: current
-                                            if (pts.size > 1) {
-                                                saveUndo()
-                                                val st = InkStroke(pts, color, width)
-                                                strokes = strokes + st
-                                                if (snapPts == null) {
-                                                    val r = ShapeFix.recognize(pts)
-                                                    if (r != null) suggest = Suggest(st, r, shapeName(r))
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    fun toWorld(p: Offset): Offset = (p - pan) / zoom
+                                    var multi = false
+                                    var lastP = down.position
+                                    if (!showOriginal) {
+                                        suggest = null
+                                        if (eraser) { erasedFlag[0] = false; eraseAt(toWorld(down.position)) }
+                                        else { current = listOf(toWorld(down.position)); snapPts = null; drawing = true; lastMove = System.currentTimeMillis() }
+                                    }
+                                    do {
+                                        val event = awaitPointerEvent()
+                                        val pressed = event.changes.filter { it.pressed }
+                                        if (pressed.size >= 2) {
+                                            // two fingers: zoom + pan (the stroke that was just started is dropped)
+                                            if (!multi) { multi = true; current = emptyList(); snapPts = null; drawing = false }
+                                            val z = event.calculateZoom()
+                                            val pn = event.calculatePan()
+                                            val c = event.calculateCentroid()
+                                            val nz = (zoom * z).coerceIn(0.2f, 24f)
+                                            val real = nz / zoom
+                                            pan = c - (c - pan) * real + pn
+                                            zoom = nz
+                                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                        } else if (!multi && pressed.size == 1 && !showOriginal) {
+                                            val ch = pressed[0]
+                                            if (ch.positionChanged()) {
+                                                if (eraser) eraseAt(toWorld(ch.position))
+                                                else if (snapPts == null && (ch.position - lastP).getDistance() > 3f) {
+                                                    lastP = ch.position
+                                                    current = current + toWorld(ch.position)
+                                                    lastMove = System.currentTimeMillis()
                                                 }
+                                                ch.consume()
                                             }
                                         }
-                                        current = emptyList(); snapPts = null; drawing = false
-                                    },
-                                    onDragCancel = { current = emptyList(); snapPts = null; drawing = false }
-                                )
+                                    } while (event.changes.any { it.pressed })
+
+                                    if (!multi && !eraser && drawing) {
+                                        val sp = snapPts
+                                        val pts = sp ?: current
+                                        if (pts.size > 1) {
+                                            saveUndo()
+                                            val st = if (sp != null) InkStroke(sp, color, width, segsFromShape(sp)) else InkStroke(pts, color, width)
+                                            st.vec
+                                            strokes = strokes + st
+                                            if (sp == null) {
+                                                val r = recog(pts)
+                                                if (r != null) suggest = Suggest(st, r, shapeName(r))
+                                            }
+                                        }
+                                    }
+                                    current = emptyList(); snapPts = null; drawing = false
+                                }
                             }
                     ) {
-                        bg?.let { img ->
-                            val sc = min(size.width / img.width, size.height / img.height)
-                            val dw = (img.width * sc).toInt(); val dh = (img.height * sc).toInt()
-                            drawImage(img, dstOffset = IntOffset(((size.width - dw) / 2).toInt(), ((size.height - dh) / 2).toInt()), dstSize = IntSize(dw, dh), alpha = 0.45f)
+                        withTransform({
+                            translate(pan.x, pan.y)
+                            scale(zoom, zoom, Offset.Zero)
+                        }) {
+                            val pw = pageW.toFloat()
+                            val ph = pageH.toFloat()
+                            drawRect(Color.White, Offset.Zero, Size(pw, ph))
+                            clipRect(0f, 0f, pw, ph) {
+                                bg?.let { img ->
+                                    val sc = min(pw / img.width, ph / img.height)
+                                    val dw = (img.width * sc).toInt(); val dh = (img.height * sc).toInt()
+                                    drawImage(img, dstOffset = IntOffset(((pw - dw) / 2).toInt(), ((ph - dh) / 2).toInt()), dstSize = IntSize(dw, dh), alpha = 0.45f)
+                                }
+                                displayed().forEach { st ->
+                                    drawPath(st.path, Color(st.color), style = Stroke(width = st.width, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                                }
+                                if (!showOriginal && !eraser) drawInk(snapPts ?: current, Color(color), width)
+                            }
+                            drawRect(Color(0x22000000), Offset.Zero, Size(pw, ph), style = Stroke(width = 1f / zoom))
                         }
-                        displayed().forEach { drawInk(it.points, Color(it.color), it.width) }
-                        if (!showOriginal && !eraser) drawInk(snapPts ?: current, Color(color), width)
                     }
 
                     if (strokes.isEmpty() && current.isEmpty()) {
@@ -508,12 +585,21 @@ private fun SketchFixScreen() {
                                 .background(Color(0xFFE3EAFF))
                                 .clickable {
                                     saveUndo(); original = strokes
-                                    strokes = strokes.map { if (it === sg.stroke) it.copy(points = sg.pts) else it }
+                                    strokes = strokes.map { if (it === sg.stroke) it.withPoints(sg.pts, segsFromShape(sg.pts)) else it }
                                     suggest = null
                                 }
                                 .padding(horizontal = 16.dp, vertical = 11.dp)
                         ) { Text("${sg.name}?", fontSize = 14.sp, color = Color(0xFF1B3A9E), fontWeight = FontWeight.Medium) }
                     }
+
+                    // zoom indicator: tap = fit the page to the screen
+                    Box(
+                        Modifier.align(Alignment.TopEnd).padding(10.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(Color(0xFFEEF0F4))
+                            .clickable { fitView() }
+                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                    ) { Text("${(zoom * 100f).roundToInt()}%", fontSize = 12.sp, color = Color(0xFF343A46)) }
 
                     // magic button
                     Box(
@@ -541,7 +627,7 @@ private fun SketchFixScreen() {
                 }
                 when (tab) {
                     0 -> {
-                        Seg(listOf("Galam", "Pozguc"), if (eraser) 1 else 0, { eraser = it == 1 })
+                        SegBar(listOf("Galam", "Pozguc"), if (eraser) 1 else 0, { eraser = it == 1 })
                         LabeledSlider("Galynlyk ${width.toInt()}", width, { width = it }, 2f..24f)
                     }
                     1 -> {
@@ -553,7 +639,7 @@ private fun SketchFixScreen() {
                         LabeledSlider("Tekizlik ${(strength * 100).toInt()}%", strength, { strength = it }, 0.1f..0.9f)
                     }
                     2 -> {
-                        Seg(listOf("ABC", "abc", "123"), harpMode.ordinal, { harpMode = HarpMode.values()[it] })
+                        SegBar(listOf("ABC", "abc", "123"), harpMode.ordinal, { harpMode = HarpMode.values()[it] })
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilledTonalButton(onClick = { runHarp(nusga) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) { Text("Harpy duzet", fontSize = 13.sp, maxLines = 1) }
                             FilledTonalButton(onClick = { runHarp(1f) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) { Text("Arassa harp", fontSize = 13.sp, maxLines = 1) }
@@ -614,12 +700,36 @@ private fun SketchFixScreen() {
                     ExportCard("SVG", "Wektor, islendik ulylyk", Modifier.weight(1f)) { exportOpen = false; showOriginal = false; svgLauncher.launch("sketchfix.svg") }
                     ExportCard("PNG", "Surat", Modifier.weight(1f)) { exportOpen = false; showOriginal = false; pngLauncher.launch("sketchfix.png") }
                 }
+                Text("PNG olcegi", fontSize = 13.sp, color = GREY)
+                SegBar(listOf("1x", "2x", "4x"), when (pngScale) { 2 -> 1; 4 -> 2; else -> 0 }, { pngScale = intArrayOf(1, 2, 4)[it] })
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Ayna fon", fontSize = 15.sp, color = Color(0xFF343A46), modifier = Modifier.weight(1f))
                     Switch(checked = transparent, onCheckedChange = { transparent = it })
                 }
             }
         }
+    }
+
+    // ---- page size
+    if (pageDialog) {
+        AlertDialog(
+            onDismissRequest = { pageDialog = false },
+            title = { Text("Kanwa olcegi") },
+            text = {
+                Column {
+                    listOf(
+                        "Ekran" to Pair(viewW, viewH),
+                        "Kwadrat 1080 x 1080" to Pair(1080, 1080),
+                        "Portret 1080 x 1350" to Pair(1080, 1350),
+                        "Yatyk 1920 x 1080" to Pair(1920, 1080),
+                        "Dik 1080 x 1920" to Pair(1080, 1920)
+                    ).forEach { (name, wh) ->
+                        TextButton(onClick = { pageW = wh.first; pageH = wh.second; pageDialog = false; fitView() }) { Text(name) }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { pageDialog = false }) { Text("Yap") } }
+        )
     }
 
     // ---- confirm clear
@@ -679,16 +789,28 @@ private fun hit(s: InkStroke, p: Offset, r: Float): Boolean {
 }
 
 private fun serializeStrokes(s: List<InkStroke>): String =
-    s.joinToString("\n") { st -> "${st.color} ${st.width} " + st.points.joinToString(";") { "${it.x},${it.y}" } }
+    s.joinToString("\n") { st ->
+        "${st.color} ${st.width} " + st.points.joinToString(";") { "${it.x},${it.y}" } + " " + encodeSegs(st.vec)
+    }
 
 private fun parseStrokes(text: String): List<InkStroke> = text.lines().mapNotNull { line ->
     runCatching {
         val parts = line.split(" ")
         check(parts.size >= 3)
         val pts = parts[2].split(";").map { val xy = it.split(","); Offset(xy[0].toFloat(), xy[1].toFloat()) }
-        InkStroke(pts, parts[0].toInt(), parts[1].toFloat())
+        val segs = if (parts.size >= 4 && parts[3].isNotEmpty()) runCatching { decodeSegs(parts[3]) }.getOrNull() else null
+        InkStroke(pts, parts[0].toInt(), parts[1].toFloat(), segs)
     }.getOrNull()
 }
+
+private fun parsePage(text: String): Pair<Int, Int>? = runCatching {
+    val f = text.lineSequence().first().split(" ")
+    check(f.size >= 3 && f[0] == "P")
+    val w = f[1].toInt()
+    val h = f[2].toInt()
+    check(w > 0 && h > 0)
+    Pair(w, h)
+}.getOrNull()
 
 private fun loadImage(act: ComponentActivity, uri: Uri): Bitmap? = runCatching {
     val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -702,33 +824,30 @@ private fun loadImage(act: ComponentActivity, uri: Uri): Bitmap? = runCatching {
 private fun hex(c: Int) = String.format("#%06X", c and 0xFFFFFF)
 
 private fun buildSvg(strokes: List<InkStroke>, w: Int, h: Int, transparent: Boolean): String {
-    val paths = strokes.filter { it.points.isNotEmpty() }.joinToString("\n") { s ->
-        val d = s.points.mapIndexed { i, p -> "${if (i == 0) "M" else "L"} ${p.x} ${p.y}" }.joinToString(" ")
-        """<path d="$d" fill="none" stroke="${hex(s.color)}" stroke-width="${s.width}" stroke-linecap="round" stroke-linejoin="round"/>"""
+    val paths = strokes.filter { it.vec.isNotEmpty() }.joinToString("\n") { s ->
+        """<path d="${segsToSvg(s.vec)}" fill="none" stroke="${hex(s.color)}" stroke-width="${num(s.width)}" stroke-linecap="round" stroke-linejoin="round"/>"""
     }
     val rect = if (transparent) "" else """<rect width="100%" height="100%" fill="#fff"/>"""
     return """<?xml version="1.0" encoding="UTF-8"?><svg xmlns="http://www.w3.org/2000/svg" width="$w" height="$h" viewBox="0 0 $w $h">$rect$paths</svg>"""
 }
 
-private fun buildBitmap(strokes: List<InkStroke>, w: Int, h: Int, transparent: Boolean): Bitmap {
-    val bmp = Bitmap.createBitmap(w.coerceAtLeast(1), h.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+private fun buildBitmap(strokes: List<InkStroke>, w: Int, h: Int, transparent: Boolean, scale: Float): Bitmap {
+    val maxPx = 16_000_000f
+    val sc = min(scale, sqrt(maxPx / (w.coerceAtLeast(1).toFloat() * h.coerceAtLeast(1).toFloat())))
+    val bw = (w * sc).toInt().coerceAtLeast(1)
+    val bh = (h * sc).toInt().coerceAtLeast(1)
+    val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
     val canvas = NativeCanvas(bmp)
     if (!transparent) canvas.drawColor(NativeColor.WHITE)
+    canvas.scale(sc, sc)
     val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
     }
     strokes.forEach { s ->
-        if (s.points.isEmpty()) return@forEach
+        val v = s.vec
+        if (v.isEmpty()) return@forEach
         paint.color = s.color; paint.strokeWidth = s.width
-        if (s.points.size == 1) {
-            paint.style = Paint.Style.FILL
-            canvas.drawCircle(s.points[0].x, s.points[0].y, s.width / 2, paint)
-            paint.style = Paint.Style.STROKE
-        } else {
-            val path = NativePath(); path.moveTo(s.points.first().x, s.points.first().y)
-            for (i in 1 until s.points.size) path.lineTo(s.points[i].x, s.points[i].y)
-            canvas.drawPath(path, paint)
-        }
+        canvas.drawPath(segsToNative(v), paint)
     }
     return bmp
 }
