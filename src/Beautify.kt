@@ -316,7 +316,7 @@ internal object Beautify {
         return strokes.mapIndexed { k, s ->
             val np = pts[k]
             val sg = s.segs
-            if (np.size < 2 || sg == null || sg.isEmpty()) InkStroke(np, s.color, s.width)
+            if (np.size < 2 || sg == null || sg.isEmpty()) s.withPoints(np)
             else {
                 val ns = sg.toMutableList()
                 val ds = np.first() - sg.first().a
@@ -325,7 +325,7 @@ internal object Beautify {
                 val de = np.last() - sg.last().b
                 val l = ns[ns.lastIndex]
                 ns[ns.lastIndex] = Seg(l.a, l.c1, l.c2?.let { it + de }, np.last())
-                InkStroke(np, s.color, s.width, ns)
+                s.withPoints(np, ns)
             }
         }
     }
