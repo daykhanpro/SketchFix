@@ -14,15 +14,14 @@ android {
         applicationId = "com.sketchfix.app"
         minSdk = 29
         targetSdk = 36
-        versionCode = 5
-        versionName = "1.4"
+        versionCode = 8
+        versionName = "1.7"
         ndk { abiFilters += "arm64-v8a" }
     }
 
     sourceSets["main"].apply {
         manifest.srcFile("src/AndroidManifest.xml")
         java.srcDirs("src")
-        assets.srcDirs("assets")
     }
 
     signingConfigs {
@@ -38,7 +37,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
             signingConfig = signingConfigs.getByName("release")
         }
     }
@@ -53,5 +52,4 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
-    implementation("org.tensorflow:tensorflow-lite:2.16.1")
 }
