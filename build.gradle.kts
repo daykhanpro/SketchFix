@@ -26,10 +26,13 @@ android {
 
     signingConfigs {
         create("release") {
-            storeFile = file("release.jks")
-            storePassword = "android123"
-            keyAlias = "key"
-            keyPassword = "android123"
+            val ksPass = System.getenv("KEYSTORE_PASSWORD")
+            if (ksPass != null) {
+                storeFile = file("release.jks")
+                storePassword = ksPass
+                keyAlias = System.getenv("KEY_ALIAS") ?: "sketchfix"
+                keyPassword = System.getenv("KEY_PASSWORD") ?: ksPass
+            }
         }
     }
 
@@ -38,7 +41,9 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
-            signingConfig = signingConfigs.getByName("release")
+            signingConfig = signingConfigs.getByName(
+                if (System.getenv("KEYSTORE_PASSWORD") != null) "release" else "debug"
+            )
         }
     }
 
