@@ -42,7 +42,7 @@ android {
         }
     }
 
-    androidResources { localeFilters += "en" }
+    androidResources { localeFilters += listOf("en", "tk") }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
 }
 
