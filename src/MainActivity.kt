@@ -27,6 +27,8 @@ import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,6 +37,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -73,6 +76,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -105,6 +109,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -136,7 +143,7 @@ class MainActivity : ComponentActivity() {
 
 // ---------------------------------------------------------------- icons (drawn with code)
 
-private enum class Ic { MENU, UNDO, REDO, EXPORT, PEN, WAND, TEXT, PALETTE }
+private enum class Ic { MENU, UNDO, REDO, EXPORT, PEN, WAND, TEXT, PALETTE, LAYERS }
 
 @Composable
 private fun Ico(k: Ic, tint: Color, modifier: Modifier = Modifier, sz: Dp = 24.dp) {
@@ -181,6 +188,11 @@ private fun Ico(k: Ic, tint: Color, modifier: Modifier = Modifier, sz: Dp = 24.d
             Ic.TEXT -> {
                 poly(false, 5f, 19f, 12f, 5f, 19f, 19f)
                 line(8f, 14f, 16f, 14f)
+            }
+            Ic.LAYERS -> {
+                poly(true, 12f, 3f, 21f, 8f, 12f, 13f, 3f, 8f)
+                poly(false, 3f, 12f, 12f, 17f, 21f, 12f)
+                poly(false, 3f, 16f, 12f, 21f, 21f, 16f)
             }
             Ic.PALETTE -> {
                 drawCircle(tint, radius = 9f * s, center = Offset(12f * s, 12f * s), style = st)
@@ -232,15 +244,16 @@ private fun SegBar(items: List<String>, selected: Int, onSelect: (Int) -> Unit) 
 }
 
 @Composable
-private fun SelChip(label: String, on: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+private fun SelChip(label: String, on: Boolean, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Box(
-        Modifier.clip(RoundedCornerShape(20.dp))
+        modifier.clip(RoundedCornerShape(20.dp))
             .background(if (on) BLUE else Color(0xFFEEF0F4))
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center
     ) {
         Text(
-            label, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+            label, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1,
             color = if (on) Color.White else if (enabled) INK else Color(0x66151922)
         )
     }
@@ -330,6 +343,12 @@ private fun SketchFixScreen() {
     val moveFlag = remember { booleanArrayOf(false) }
     val angleUndo = remember { booleanArrayOf(false) }
     val dragLast = remember { arrayOf(Offset.Zero) }
+    var objMode by remember { mutableStateOf(false) }
+    var objSel by remember { mutableStateOf(listOf<InkStroke>()) }
+    var multiSel by remember { mutableStateOf(false) }
+    val dragOrig = remember { arrayOf(listOf<InkStroke>()) }
+    val dragIdx = remember { arrayOf(IntArray(0)) }
+    val objAux = remember { arrayOf(Offset.Zero, Offset.Zero, Offset.Zero) }
     var showOriginal by remember { mutableStateOf(false) }
     var transparent by remember { mutableStateOf(false) }
     var bg by remember { mutableStateOf<ImageBitmap?>(null) }
@@ -453,7 +472,7 @@ private fun SketchFixScreen() {
         }
     }
     fun eraseAt(p: Offset) {
-        val kept = strokes.filter { !hit(it, p, 24f / zoom + it.width / 2) }
+        val kept = strokes.filter { it.hidden || !hit(it, p, 24f / zoom + it.width / 2) }
         if (kept.size != strokes.size) {
             if (!erasedFlag[0]) { saveUndo(); erasedFlag[0] = true }
             strokes = kept
@@ -472,6 +491,20 @@ private fun SketchFixScreen() {
     // ---------- selection + node editor
     fun selIdx(): Int { val sel = selected ?: return -1; return strokes.indexOfFirst { it === sel } }
     fun nodeTol() = 26f / zoom
+    fun objLive(): List<InkStroke> = objSel.filter { s -> !s.hidden && strokes.any { it === s } }
+    fun membersOf(st: InkStroke): List<InkStroke> =
+        if (st.group == 0) listOf(st) else strokes.filter { it.group == st.group && !it.hidden }
+    fun replaceStrokes(pairs: List<Pair<InkStroke, InkStroke>>) {
+        fun nw(s: InkStroke): InkStroke = pairs.firstOrNull { it.first === s }?.second ?: s
+        strokes = strokes.map { nw(it) }
+        selected = selected?.let { nw(it) }
+        objSel = objSel.map { nw(it) }
+    }
+    fun fillTargets(): List<InkStroke> {
+        if (objMode) return objLive()
+        val i = selIdx()
+        return if (i >= 0) listOf(strokes[i]) else emptyList()
+    }
     fun fillOfPanel(): Triple<Int, Int, Float> = when (fillMode) {
         1 -> Triple(fillColor, 0, 0f)
         2 -> Triple(fillColor, fill2Color, gradAngle)
@@ -482,18 +515,19 @@ private fun SketchFixScreen() {
         selected = ns
     }
     fun restyleSelected() {
-        val i = selIdx(); if (i < 0) return
+        val t = fillTargets(); if (t.isEmpty()) return
         val (a, b, c) = fillOfPanel()
-        replaceSel(i, strokes[i].withFill(a, b, c))
+        replaceStrokes(t.map { it to it.withFill(a, b, c) })
     }
-    fun styleChange() { if (selIdx() >= 0) { saveUndo(); restyleSelected() } }
+    fun styleChange() { if (fillTargets().isNotEmpty()) { saveUndo(); restyleSelected() } }
+    fun syncFill(st: InkStroke) {
+        fillMode = if (st.fill == 0) 0 else if (st.fill2 == 0) 1 else 2
+        if (st.fill != 0) fillColor = st.fill
+        if (st.fill2 != 0) { fill2Color = st.fill2; gradAngle = st.gradAngle }
+    }
     fun selectStroke(st: InkStroke?) {
         selected = st; selNode = null
-        if (st != null) {
-            fillMode = if (st.fill == 0) 0 else if (st.fill2 == 0) 1 else 2
-            if (st.fill != 0) fillColor = st.fill
-            if (st.fill2 != 0) { fill2Color = st.fill2; gradAngle = st.gradAngle }
-        }
+        if (st != null) syncFill(st)
     }
     fun nearestAnchor(segs: List<Seg>, w: Offset): Int {
         var best = -1; var bd = nodeTol()
@@ -503,7 +537,74 @@ private fun SketchFixScreen() {
         }
         return best
     }
+    fun applyPick(members: List<InkStroke>) {
+        if (multiSel) {
+            val cur = objLive()
+            val allIn = members.all { m -> cur.any { it === m } }
+            objSel = if (allIn) cur.filter { c -> members.none { it === c } } else cur + members.filter { m -> cur.none { it === m } }
+        } else {
+            objSel = members
+        }
+        objLive().firstOrNull()?.let { syncFill(it) }
+    }
+    fun objDown(w: Offset) {
+        dragInfo[0] = 0; moveFlag[0] = false
+        val sel = objLive(); if (sel.isEmpty()) return
+        val b = boundsOf(sel) ?: return
+        val tol = nodeTol()
+        val rotP = Offset(b.center.x, b.top - 36f / zoom)
+        val corners = listOf(b.topLeft, b.topRight, b.bottomRight, b.bottomLeft)
+        dragOrig[0] = sel
+        dragIdx[0] = IntArray(sel.size) { k -> strokes.indexOfFirst { it === sel[k] } }
+        objAux[0] = w
+        if (ShapeFix.dist(w, rotP) < tol) { dragInfo[0] = 3; objAux[1] = b.center; return }
+        val ci = corners.indexOfFirst { ShapeFix.dist(it, w) < tol }
+        if (ci >= 0) { dragInfo[0] = 4; objAux[1] = corners[(ci + 2) % 4]; objAux[2] = corners[ci]; return }
+        if (b.inflate(tol * 0.5f).contains(w)) dragInfo[0] = 5
+    }
+    fun objDrag(w: Offset) {
+        val orig = dragOrig[0]; val idx = dragIdx[0]
+        if (orig.isEmpty() || idx.any { it < 0 }) return
+        if (!moveFlag[0]) { saveUndo(); moveFlag[0] = true }
+        var dAng = 0f
+        val f: (Offset) -> Offset
+        when (dragInfo[0]) {
+            3 -> {
+                val c = objAux[1]
+                val a0 = atan2(objAux[0].y - c.y, objAux[0].x - c.x)
+                val a1 = atan2(w.y - c.y, w.x - c.x)
+                var deg = Math.toDegrees((a1 - a0).toDouble()).toFloat()
+                val snap = Math.round(deg / 15f) * 15f
+                if (abs(deg - snap) < 3f) deg = snap
+                dAng = deg
+                val r = Math.toRadians(deg.toDouble())
+                val cs = cos(r).toFloat(); val sn = sin(r).toFloat()
+                f = { p -> Offset(c.x + (p.x - c.x) * cs - (p.y - c.y) * sn, c.y + (p.x - c.x) * sn + (p.y - c.y) * cs) }
+            }
+            4 -> {
+                val pv = objAux[1]
+                val d0 = max(1f, ShapeFix.dist(objAux[2], pv))
+                val sc = (ShapeFix.dist(w, pv) / d0).coerceIn(0.05f, 50f)
+                f = { p -> Offset(pv.x + (p.x - pv.x) * sc, pv.y + (p.y - pv.y) * sc) }
+            }
+            else -> {
+                val d = w - objAux[0]
+                f = { p -> p + d }
+            }
+        }
+        val news = orig.map { it.transformed(f, dAng) }
+        val l = strokes.toMutableList()
+        for (k in orig.indices) l[idx[k]] = news[k]
+        strokes = l
+        objSel = news
+    }
+    fun objTap(w: Offset) {
+        val idx = strokes.indexOfLast { !it.hidden && (hit(it, w, nodeTol() * 0.85f + it.width / 2) || (it.fill != 0 && pointInPoly(w, it.points))) }
+        if (idx < 0) { if (!multiSel) objSel = emptyList(); return }
+        applyPick(membersOf(strokes[idx]))
+    }
     fun selectDown(w: Offset) {
+        if (objMode) { objDown(w); return }
         dragInfo[0] = 0; moveFlag[0] = false; dragLast[0] = w
         val i = selIdx(); if (i < 0) return
         val segs = strokes[i].vec
@@ -520,6 +621,7 @@ private fun SketchFixScreen() {
         if (k >= 0) { selNode = k; dragInfo[0] = 1; dragInfo[1] = k }
     }
     fun selectDrag(w: Offset) {
+        if (objMode) { objDrag(w); return }
         val i = selIdx(); if (i < 0) return
         val d = w - dragLast[0]
         if (d == Offset.Zero) return
@@ -531,6 +633,7 @@ private fun SketchFixScreen() {
         replaceSel(i, st.withSegs(ns))
     }
     fun selectTap(w: Offset) {
+        if (objMode) { objTap(w); return }
         val i = selIdx()
         if (i >= 0) {
             val st = strokes[i]
@@ -549,7 +652,7 @@ private fun SketchFixScreen() {
                 }
             }
         }
-        val idx = strokes.indexOfLast { hit(it, w, nodeTol() * 0.85f + it.width / 2) || (it.fill != 0 && pointInPoly(w, it.points)) }
+        val idx = strokes.indexOfLast { !it.hidden && (hit(it, w, nodeTol() * 0.85f + it.width / 2) || (it.fill != 0 && pointInPoly(w, it.points))) }
         selectStroke(if (idx >= 0) strokes[idx] else null)
     }
     fun deleteSelNode() {
@@ -567,6 +670,83 @@ private fun SketchFixScreen() {
         saveUndo()
         strokes = strokes.filterIndexed { idx, _ -> idx != i }
         selectStroke(null)
+    }
+
+    fun setObjMode(on: Boolean) {
+        if (on == objMode) return
+        if (on) {
+            objSel = selected?.let { membersOf(it) } ?: emptyList()
+            selected = null; selNode = null; addMode = false
+        } else {
+            val l = objLive()
+            selected = if (l.size == 1) l[0] else null
+            selNode = null; objSel = emptyList(); multiSel = false
+        }
+        objMode = on
+    }
+    fun doGroup() {
+        val t = objLive()
+        if (t.size < 2) { toast("Toparlamak ucin azyndan 2 obyekt sayla (Koplu)."); return }
+        val gid = (strokes.maxOfOrNull { it.group } ?: 0) + 1
+        saveUndo()
+        replaceStrokes(t.map { it to it.withGroup(gid) })
+        toast("Topar doredildi.")
+    }
+    fun doUngroup() {
+        val t = objLive().filter { it.group != 0 }
+        if (t.isEmpty()) return
+        saveUndo()
+        replaceStrokes(t.map { it to it.withGroup(0) })
+        toast("Topar dargadyldy.")
+    }
+    fun doDuplicate() {
+        val t = objLive(); if (t.isEmpty()) return
+        saveUndo()
+        var next = (strokes.maxOfOrNull { it.group } ?: 0) + 1
+        val gmap = HashMap<Int, Int>()
+        val off = Offset(24f, 24f)
+        val copies = t.map { s ->
+            val g = if (s.group == 0) 0 else gmap.getOrPut(s.group) { next++ }
+            s.transformed({ p -> p + off }).withGroup(g)
+        }
+        strokes = strokes + copies
+        objSel = copies
+    }
+    fun deleteObjs() {
+        val t = objLive(); if (t.isEmpty()) return
+        saveUndo()
+        strokes = strokes.filter { s -> t.none { it === s } }
+        objSel = emptyList()
+    }
+    // kind: 0 = to front, 1 = one step up, 2 = one step down, 3 = to back
+    fun reorder(kind: Int) {
+        val t = objLive(); if (t.isEmpty()) return
+        fun isSel(s: InkStroke) = t.any { it === s }
+        val l = strokes.toMutableList()
+        when (kind) {
+            0 -> { val sel = l.filter { isSel(it) }; l.removeAll { isSel(it) }; l.addAll(sel) }
+            3 -> { val sel = l.filter { isSel(it) }; l.removeAll { isSel(it) }; l.addAll(0, sel) }
+            1 -> for (i in l.size - 2 downTo 0) {
+                if (isSel(l[i]) && !isSel(l[i + 1])) { val x = l[i]; l[i] = l[i + 1]; l[i + 1] = x }
+            }
+            else -> for (i in 1 until l.size) {
+                if (isSel(l[i]) && !isSel(l[i - 1])) { val x = l[i]; l[i] = l[i - 1]; l[i - 1] = x }
+            }
+        }
+        saveUndo()
+        strokes = l
+    }
+    fun toggleHidden(st: InkStroke) {
+        saveUndo()
+        replaceStrokes(listOf(st to st.withHidden(!st.hidden)))
+        objSel = objSel.filter { !it.hidden }
+        if (selected?.hidden == true) { selected = null; selNode = null }
+    }
+    fun pickLayer(st: InkStroke) {
+        if (st.hidden) return
+        eraser = false; selectMode = true; objMode = true
+        selected = null; selNode = null; addMode = false
+        applyPick(membersOf(st))
     }
 
     val svgLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/svg+xml")) { uri: Uri? ->
@@ -684,7 +864,7 @@ private fun SketchFixScreen() {
                                         }
                                     } while (event.changes.any { it.pressed })
 
-                                    if (selectMode && !multi && !showOriginal && dragInfo[0] == 0 && maxMove < 12f) {
+                                    if (selectMode && !multi && !showOriginal && (dragInfo[0] == 0 || (objMode && dragInfo[0] == 5 && !moveFlag[0])) && maxMove < 12f) {
                                         selectTap(toWorld(down.position))
                                     }
                                     dragInfo[0] = 0
@@ -720,12 +900,16 @@ private fun SketchFixScreen() {
                                     val dw = (img.width * sc).toInt(); val dh = (img.height * sc).toInt()
                                     drawImage(img, dstOffset = IntOffset(((pw - dw) / 2).toInt(), ((ph - dh) / 2).toInt()), dstSize = IntSize(dw, dh), alpha = 0.45f)
                                 }
-                                displayed().forEach { st -> drawInkStroke(st) }
+                                displayed().forEach { st -> if (!st.hidden) drawInkStroke(st) }
                                 if (!showOriginal && !eraser && !selectMode) drawInk(snapPts ?: current, Color(color), width)
                             }
                             if (selectMode && !showOriginal) {
-                                val si = selIdx()
-                                if (si >= 0) drawNodes(strokes[si], selNode, zoom)
+                                if (objMode) {
+                                    boundsOf(objLive())?.let { drawObjBox(it, zoom) }
+                                } else {
+                                    val si = selIdx()
+                                    if (si >= 0) drawNodes(strokes[si], selNode, zoom)
+                                }
                             }
                             drawRect(Color(0x22000000), Offset.Zero, Size(pw, ph), style = Stroke(width = 1f / zoom))
                         }
@@ -762,15 +946,32 @@ private fun SketchFixScreen() {
                         ) { Text("${sg.name}?", fontSize = 14.sp, color = Color(0xFF1B3A9E), fontWeight = FontWeight.Medium) }
                     }
 
-                    // selection bar: add / delete nodes, delete the stroke
-                    if (selectMode && !showOriginal && selIdx() >= 0) {
-                        Row(
+                    // selection bar: mode switch + actions
+                    if (selectMode && !showOriginal) {
+                        Column(
                             Modifier.align(Alignment.BottomCenter).padding(start = 8.dp, end = 8.dp, bottom = 80.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            SelChip("Nokat gos", addMode) { addMode = !addMode }
-                            SelChip("Nokat poz", false, selNode != null) { deleteSelNode() }
-                            SelChip("Cyzyk poz", false) { deleteSelStroke() }
+                            if (objMode) {
+                                if (objLive().isNotEmpty()) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        SelChip("Kopya", false) { doDuplicate() }
+                                        SelChip("Poz", false) { deleteObjs() }
+                                    }
+                                }
+                            } else if (selIdx() >= 0) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    SelChip("Nokat gos", addMode) { addMode = !addMode }
+                                    SelChip("Nokat poz", false, selNode != null) { deleteSelNode() }
+                                    SelChip("Cyzyk poz", false) { deleteSelStroke() }
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SelChip("Nokat", !objMode) { setObjMode(false) }
+                                SelChip("Obyekt", objMode) { setObjMode(true) }
+                                if (objMode) SelChip("Koplu", multiSel) { multiSel = !multiSel }
+                            }
                         }
                     }
 
@@ -817,13 +1018,17 @@ private fun SketchFixScreen() {
                                 if (it == 2) {
                                     selectMode = true
                                 } else {
-                                    if (selectMode) { selectStroke(null); addMode = false; fillMode = 0 }
+                                    if (selectMode) { selectStroke(null); addMode = false; fillMode = 0; objSel = emptyList(); objMode = false; multiSel = false }
                                     selectMode = false
                                 }
                             }
                         )
                         if (selectMode) {
-                            Text("Cyzyga bas, nokatlary suyshur. Nokat gosmak ucin 'Nokat gos' bas, son cyzyga bas.", fontSize = 12.sp, color = GREY)
+                            Text(
+                                if (objMode) "Obyekti sayla we suyshur. Ustundaki tegelek - owurmek, burclar - ulylyk. Birnace obyekt ucin Koplu."
+                                else "Cyzyga bas, nokatlary suyshur. Nokat gosmak ucin 'Nokat gos' bas, son cyzyga bas.",
+                                fontSize = 12.sp, color = GREY
+                            )
                         } else {
                             LabeledSlider("Galynlyk ${width.toInt()}", width, { width = it }, 2f..24f)
                         }
@@ -848,7 +1053,7 @@ private fun SketchFixScreen() {
                             Switch(checked = align, onCheckedChange = { align = it })
                         }
                     }
-                    else -> {
+                    3 -> {
                         SegBar(listOf("Cyzyk reng", "Icki reng"), styleSub, { styleSub = it })
                         if (styleSub == 0) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -901,7 +1106,7 @@ private fun SketchFixScreen() {
                                         value = gradAngle,
                                         onValueChange = {
                                             gradAngle = it
-                                            if (!angleUndo[0] && selIdx() >= 0) { saveUndo(); angleUndo[0] = true }
+                                            if (!angleUndo[0] && fillTargets().isNotEmpty()) { saveUndo(); angleUndo[0] = true }
                                             restyleSelected()
                                         },
                                         onValueChangeFinished = { angleUndo[0] = false },
@@ -920,9 +1125,56 @@ private fun SketchFixScreen() {
                                 }
                             }
                             Text(
-                                if (selIdx() >= 0) "Saylanan cyzyga ulanylyar." else "Taze cyzylan cyzyklara ulanylyar. Bar bolan cyzyk ucin Saylamak gurallyny ulan.",
+                                if (fillTargets().isNotEmpty()) "Saylanan obyekte ulanylyar." else "Taze cyzylan cyzyklara ulanylyar. Bar bolan cyzyk ucin Saylamak gurallyny ulan.",
                                 fontSize = 12.sp, color = GREY
                             )
+                        }
+                    }
+                    else -> {
+                        val live = objLive()
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SelChip("Toparla", false, live.size >= 2, Modifier.weight(1f)) { doGroup() }
+                            SelChip("Dargat", false, live.any { it.group != 0 }, Modifier.weight(1f)) { doUngroup() }
+                            SelChip("Kopya", false, live.isNotEmpty(), Modifier.weight(1f)) { doDuplicate() }
+                            SelChip("Poz", false, live.isNotEmpty(), Modifier.weight(1f)) { deleteObjs() }
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SelChip("Ustune", false, live.isNotEmpty(), Modifier.weight(1f)) { reorder(0) }
+                            SelChip("Yokary", false, live.isNotEmpty(), Modifier.weight(1f)) { reorder(1) }
+                            SelChip("Asak", false, live.isNotEmpty(), Modifier.weight(1f)) { reorder(2) }
+                            SelChip("Asagyna", false, live.isNotEmpty(), Modifier.weight(1f)) { reorder(3) }
+                        }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            SelChip("Koplu saylama", multiSel) { multiSel = !multiSel }
+                            Text("${live.size} obyekt saylandy", fontSize = 12.sp, color = GREY)
+                        }
+                        Column(Modifier.fillMaxWidth().heightIn(max = 150.dp).verticalScroll(rememberScrollState())) {
+                            if (strokes.isEmpty()) Text("Heniz kat yok.", fontSize = 13.sp, color = GREY)
+                            for (i in strokes.indices.reversed()) {
+                                val st = strokes[i]
+                                val on = live.any { it === st } || selected === st
+                                Row(
+                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                        .background(if (on) Color(0xFFE3EAFF) else Color.Transparent)
+                                        .clickable { pickLayer(st) }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(Modifier.size(24.dp).clickable { toggleHidden(st) }, contentAlignment = Alignment.Center) {
+                                        Box(
+                                            Modifier.size(14.dp).clip(CircleShape)
+                                                .background(if (st.hidden) Color.Transparent else BLUE)
+                                                .border(2.dp, BLUE, CircleShape)
+                                        )
+                                    }
+                                    Box(Modifier.size(14.dp).clip(CircleShape).background(Color(st.color)).border(1.dp, Color(0x33000000), CircleShape))
+                                    Text(
+                                        "Cyzyk ${i + 1}" + (if (st.group != 0) "  [T${st.group}]" else "") + (if (st.fill != 0) "  + icki" else ""),
+                                        fontSize = 13.sp, color = if (st.hidden) GREY else INK, modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -935,6 +1187,7 @@ private fun SketchFixScreen() {
             NavTab(Ic.WAND, "Duzet", sheetOpen && tab == 1, { pick(1) }, Modifier.weight(1f))
             NavTab(Ic.TEXT, "Harp", sheetOpen && tab == 2, { pick(2) }, Modifier.weight(1f))
             NavTab(Ic.PALETTE, "Stil", sheetOpen && tab == 3, { pick(3) }, Modifier.weight(1f))
+            NavTab(Ic.LAYERS, "Katlar", sheetOpen && tab == 4, { pick(4) }, Modifier.weight(1f))
         }
     }
 
@@ -1063,6 +1316,21 @@ private fun DrawScope.drawNodes(st: InkStroke, sel: Int?, zoom: Float) {
     }
 }
 
+/** Object transform overlay: box, corner scale handles, rotate handle. */
+private fun DrawScope.drawObjBox(r: Rect, zoom: Float) {
+    val line = 1.5f / zoom
+    val hr = 7f / zoom
+    drawRect(BLUE, r.topLeft, r.size, style = Stroke(width = line))
+    val rot = Offset(r.center.x, r.top - 36f / zoom)
+    drawLine(BLUE, Offset(r.center.x, r.top), rot, strokeWidth = line)
+    drawCircle(Color.White, hr, rot)
+    drawCircle(BLUE, hr, rot, style = Stroke(width = line * 1.5f))
+    for (c in listOf(r.topLeft, r.topRight, r.bottomRight, r.bottomLeft)) {
+        drawRect(Color.White, Offset(c.x - hr, c.y - hr), Size(hr * 2, hr * 2))
+        drawRect(BLUE, Offset(c.x - hr, c.y - hr), Size(hr * 2, hr * 2), style = Stroke(width = line * 1.5f))
+    }
+}
+
 private fun DrawScope.drawInk(points: List<Offset>, color: Color, width: Float) {
     if (points.isEmpty()) return
     if (points.size == 1) { drawCircle(color, width / 2, points[0]); return }
@@ -1082,7 +1350,7 @@ private fun hit(s: InkStroke, p: Offset, r: Float): Boolean {
 
 private fun serializeStrokes(s: List<InkStroke>): String =
     s.joinToString("\n") { st ->
-        "${st.color} ${st.width} " + st.points.joinToString(";") { "${it.x},${it.y}" } + " " + encodeSegs(st.vec) + " ${st.fill} ${st.fill2} ${st.gradAngle}"
+        "${st.color} ${st.width} " + st.points.joinToString(";") { "${it.x},${it.y}" } + " " + encodeSegs(st.vec) + " ${st.fill} ${st.fill2} ${st.gradAngle} ${st.group} ${if (st.hidden) 1 else 0}"
     }
 
 private fun parseStrokes(text: String): List<InkStroke> = text.lines().mapNotNull { line ->
@@ -1095,7 +1363,9 @@ private fun parseStrokes(text: String): List<InkStroke> = text.lines().mapNotNul
             pts, parts[0].toInt(), parts[1].toFloat(), segs,
             parts.getOrNull(4)?.toIntOrNull() ?: 0,
             parts.getOrNull(5)?.toIntOrNull() ?: 0,
-            parts.getOrNull(6)?.toFloatOrNull() ?: 0f
+            parts.getOrNull(6)?.toFloatOrNull() ?: 0f,
+            parts.getOrNull(7)?.toIntOrNull() ?: 0,
+            parts.getOrNull(8) == "1"
         )
     }.getOrNull()
 }
@@ -1121,7 +1391,7 @@ private fun loadImage(act: ComponentActivity, uri: Uri): Bitmap? = runCatching {
 private fun hex(c: Int) = String.format("#%06X", c and 0xFFFFFF)
 
 private fun buildSvg(strokes: List<InkStroke>, w: Int, h: Int, transparent: Boolean): String {
-    val list = strokes.filter { it.vec.isNotEmpty() }
+    val list = strokes.filter { it.vec.isNotEmpty() && !it.hidden }
     val defs = StringBuilder()
     val paths = list.mapIndexed { i, s ->
         var fillAttr = "none"
@@ -1155,7 +1425,7 @@ private fun buildBitmap(strokes: List<InkStroke>, w: Int, h: Int, transparent: B
     val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     strokes.forEach { s ->
         val v = s.vec
-        if (v.isEmpty()) return@forEach
+        if (v.isEmpty() || s.hidden) return@forEach
         val np = segsToNative(v)
         if (s.fill != 0) {
             if (s.fill2 != 0) {
