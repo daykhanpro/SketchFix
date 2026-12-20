@@ -52,6 +52,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarDuration
@@ -94,6 +95,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -302,12 +304,39 @@ private fun ExportCard(title: String, sub: String, modifier: Modifier, onClick: 
     }
 }
 
+@Composable
+private fun TopChip(label: String, on: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Box(
+        modifier.height(36.dp).clip(RoundedCornerShape(18.dp))
+            .background(if (on) BLUE else Color(0xFFEEF0F4))
+            .clickable(onClick = onClick).padding(horizontal = 10.dp),
+        contentAlignment = Alignment.Center
+    ) { Text(label, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, color = if (on) Color.White else INK) }
+}
+
+private fun Modifier.dragPick(onPos: (Float, Float) -> Unit): Modifier = this.pointerInput(Unit) {
+    awaitEachGesture {
+        val d = awaitFirstDown()
+        onPos((d.position.x / size.width).coerceIn(0f, 1f), (d.position.y / size.height).coerceIn(0f, 1f))
+        d.consume()
+        do {
+            val e = awaitPointerEvent()
+            e.changes.forEach {
+                if (it.pressed) {
+                    onPos((it.position.x / size.width).coerceIn(0f, 1f), (it.position.y / size.height).coerceIn(0f, 1f))
+                    it.consume()
+                }
+            }
+        } while (e.changes.any { it.pressed })
+    }
+}
+
 private fun shapeName(r: List<Offset>): String = when {
-    r.size == 2 -> "Cyzyk"
+    r.size == 2 -> "Çyzyk"
     r.size >= 60 -> "Tegelek"
-    r.size == 4 -> "Uburc"
-    r.size == 5 -> "Gonuburc"
-    else -> "Sekil"
+    r.size == 4 -> "Üçburç"
+    r.size == 5 -> "Gönüburç"
+    else -> "Şekil"
 }
 
 // ---------------------------------------------------------------- main screen
@@ -372,9 +401,10 @@ private fun SketchFixScreen() {
     var exportOpen by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
     var colorDialog by remember { mutableStateOf(false) }
-    var cr by remember { mutableFloatStateOf(0f) }
-    var cg by remember { mutableFloatStateOf(0f) }
-    var cb by remember { mutableFloatStateOf(0f) }
+    var ch by remember { mutableFloatStateOf(0f) }
+    var cs by remember { mutableFloatStateOf(0f) }
+    var cv by remember { mutableFloatStateOf(0f) }
+    var sheetH by remember { mutableIntStateOf(0) }
 
     var drawing by remember { mutableStateOf(false) }
     var snapPts by remember { mutableStateOf<List<Offset>?>(null) }
@@ -431,11 +461,11 @@ private fun SketchFixScreen() {
     }
 
     fun runSmooth() {
-        if (strokes.isEmpty()) { toast("Ilki bir zat cyz."); return }
+        if (strokes.isEmpty()) { toast("Ilki bir zat çyz."); return }
         saveUndo(); original = strokes
         strokes = strokes.map { it.withPoints(Smoother.smooth(it.points, strength)) }
         showOriginal = false; suggest = null
-        toast("Cyzyklar tekizlendi.")
+        toast("Çyzyklar tekizlendi.")
     }
     fun runShape() {
         var n = 0
@@ -443,11 +473,11 @@ private fun SketchFixScreen() {
             val r = ShapeFix.recognize(s.points)
             if (r != null) { n++; s.withPoints(r, segsFromShape(r)) } else s
         }
-        if (n == 0) toast("Sekil tapylmady (cyzyk, tegelek, uburc, gonuburc).")
-        else { saveUndo(); original = strokes; strokes = res; showOriginal = false; suggest = null; toast("$n sekil duzedildi.") }
+        if (n == 0) toast("Şekil tapylmady.")
+        else { saveUndo(); original = strokes; strokes = res; showOriginal = false; suggest = null; toast("$n şekil düzedildi.") }
     }
     fun runMagic() {
-        if (strokes.isEmpty()) { toast("Ilki bir zat cyz."); return }
+        if (strokes.isEmpty()) { toast("Ilki bir zat çyz."); return }
         val res = strokes.map { st ->
             val sh = ShapeFix.recognize(st.points)
             if (sh != null) st.withPoints(sh, segsFromShape(sh))
@@ -457,17 +487,17 @@ private fun SketchFixScreen() {
             }
         }.let { Beautify.joinEnds(it) }
         saveUndo(); original = strokes; strokes = res; showOriginal = false; suggest = null
-        toast("Wektor: cyzyklar, egriler we burclar duzedildi.")
+        toast("Wektor düzedildi.")
     }
     fun runHarp(alpha: Float) {
         if (strokes.isEmpty()) { toast("Ilki harp yaz."); return }
         val src = strokes
         val mode = harpMode
         val al = align
-        toast("Harplar tanalyar...")
+        toast("Harplar tanalýar...")
         scope.launch {
             val r = withContext(Dispatchers.Default) { LetterAI.beautifyAll(src, mode, alpha, al) }
-            if (r.second.isBlank()) toast("Harp tanalmady. Dogry ABC / abc / 123 sayla we has anyk yaz.")
+            if (r.second.isBlank()) toast("Harp tanalmady. ABC / abc / 123 saýla.")
             else { saveUndo(); original = src; strokes = r.first; showOriginal = false; suggest = null; toast("Tanaldy: ${r.second}") }
         }
     }
@@ -660,7 +690,7 @@ private fun SketchFixScreen() {
         if (i < 0 || k == null) return
         val st = strokes[i]
         val ns = deleteNode(st.vec, k)
-        if (ns == null) { toast("Cyzykda azyndan 2 bolek gerek."); return }
+        if (ns == null) { toast("Çyzykda azyndan 2 bölek gerek."); return }
         saveUndo()
         replaceSel(i, st.withSegs(ns))
         selNode = null
@@ -686,7 +716,7 @@ private fun SketchFixScreen() {
     }
     fun doGroup() {
         val t = objLive()
-        if (t.size < 2) { toast("Toparlamak ucin azyndan 2 obyekt sayla (Koplu)."); return }
+        if (t.size < 2) { toast("2 obýekt saýla (Köplü)."); return }
         val gid = (strokes.maxOfOrNull { it.group } ?: 0) + 1
         saveUndo()
         replaceStrokes(t.map { it to it.withGroup(gid) })
@@ -765,41 +795,72 @@ private fun SketchFixScreen() {
     val imgLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
             val b = loadImage(activity, uri)
-            if (b != null) { bg = b.asImageBitmap(); toast("Surat acyldy. Ustunden cyz.") } else toast("Surat acylmady.")
+            if (b != null) { bg = b.asImageBitmap(); toast("Surat açyldy. Üstünden çyz.") } else toast("Surat açylmady.")
         }
     }
+
+    fun setTool(i: Int) {
+        eraser = i == 1
+        if (i == 2) {
+            selectMode = true
+        } else {
+            if (selectMode) { selectStroke(null); addMode = false; fillMode = 0; objSel = emptyList(); objMode = false; multiSel = false }
+            selectMode = false
+        }
+    }
+
+    fun openColor(target: Int, c: Int) {
+        colorTarget = target
+        val a = FloatArray(3)
+        NativeColor.colorToHSV(c, a)
+        ch = a[0]; cs = a[1]; cv = a[2]
+        colorDialog = true
+    }
+    val density = LocalDensity.current
+    val sheetDp = if (sheetOpen) with(density) { sheetH.toDp() } else 0.dp
 
     Column(Modifier.fillMaxSize().background(Color(0xFFF4F5F7)).safeDrawingPadding()) {
 
         // ---- top bar
         Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Box {
-                IconBtn(Ic.MENU, "Menu", { menuOpen = true })
+                IconBtn(Ic.MENU, "Menýu", { menuOpen = true })
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     DropdownMenuItem(
-                        text = { Text(if (bg == null) "Surat gos" else "Suraty ayyr") },
+                        text = { Text(if (bg == null) "Surat goş" else "Suraty aýyr") },
                         onClick = {
                             menuOpen = false
-                            if (bg == null) imgLauncher.launch("image/*") else { bg = null; toast("Surat ayryldy.") }
+                            if (bg == null) imgLauncher.launch("image/*") else { bg = null; toast("Surat aýryldy.") }
                         }
                     )
                     DropdownMenuItem(
-                        text = { Text(if (transparent) "Ayna fon: acyk" else "Ayna fon: yapyk") },
-                        onClick = { menuOpen = false; transparent = !transparent; toast(if (transparent) "Eksport: ayna fon." else "Eksport: ak fon.") }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Kanwa olcegi") },
+                        text = { Text("Kanwa ölçegi") },
                         onClick = { menuOpen = false; pageDialog = true }
                     )
+                    Box(Modifier.padding(vertical = 4.dp).fillMaxWidth().height(1.dp).background(Color(0x22000000)))
                     DropdownMenuItem(
-                        text = { Text("Arassala") },
+                        text = { Text("Arassala", color = Color(0xFFD32F2F)) },
                         onClick = { menuOpen = false; confirmClear = true }
                     )
                 }
             }
-            Text("SketchFix+", fontSize = 18.sp, fontWeight = FontWeight.Medium, color = INK, modifier = Modifier.weight(1f))
+            TopChip("${(zoom * 100f).roundToInt()}%", modifier = Modifier.padding(start = 4.dp)) { fitView() }
+            Box(Modifier.weight(1f))
+            if (original != null) {
+                Box(
+                    Modifier.padding(end = 4.dp).height(36.dp).clip(RoundedCornerShape(18.dp))
+                        .background(Color(0xFFEEF0F4))
+                        .semantics { contentDescription = "Asyl: basyp sakla" }
+                        .pointerInput(Unit) {
+                            detectTapGestures(onPress = { showOriginal = true; tryAwaitRelease(); showOriginal = false })
+                        }
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) { Text("Asyl", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = INK) }
+            }
+            TopChip("Saýla", selectMode, Modifier.padding(end = 4.dp)) { setTool(if (selectMode) 0 else 2) }
             IconBtn(Ic.UNDO, "Yzyna", { doUndo() }, enabled = undo.isNotEmpty())
-            IconBtn(Ic.REDO, "Yone", { doRedo() }, enabled = redo.isNotEmpty())
+            IconBtn(Ic.REDO, "Ýene", { doRedo() }, enabled = redo.isNotEmpty())
             IconBtn(Ic.EXPORT, "Eksport", { exportOpen = true })
         }
 
@@ -916,25 +977,13 @@ private fun SketchFixScreen() {
                     }
 
                     if (strokes.isEmpty() && current.isEmpty()) {
-                        Text("Barmak bilen cyz", color = Color(0xFFB0B6C2), fontSize = 16.sp, modifier = Modifier.align(Alignment.Center))
-                    }
-
-                    // hold = show the original drawing
-                    if (original != null) {
-                        Box(
-                            Modifier.align(Alignment.TopStart).padding(10.dp)
-                                .background(Color(0xFFEEF0F4), RoundedCornerShape(20.dp))
-                                .pointerInput(Unit) {
-                                    detectTapGestures(onPress = { showOriginal = true; tryAwaitRelease(); showOriginal = false })
-                                }
-                                .padding(horizontal = 12.dp, vertical = 9.dp)
-                        ) { Text("Asyl: basyp sakla", fontSize = 12.sp, color = Color(0xFF343A46)) }
+                        Text("Barmak bilen çyz", color = Color(0xFFB0B6C2), fontSize = 16.sp, modifier = Modifier.align(Alignment.Center))
                     }
 
                     // shape suggestion chip
                     suggest?.let { sg ->
                         Box(
-                            Modifier.align(Alignment.BottomStart).padding(12.dp)
+                            Modifier.align(Alignment.BottomStart).padding(bottom = sheetDp).padding(12.dp)
                                 .clip(RoundedCornerShape(20.dp))
                                 .background(Color(0xFFE3EAFF))
                                 .clickable {
@@ -949,44 +998,38 @@ private fun SketchFixScreen() {
                     // selection bar: mode switch + actions
                     if (selectMode && !showOriginal) {
                         Column(
-                            Modifier.align(Alignment.BottomCenter).padding(start = 8.dp, end = 8.dp, bottom = 80.dp),
+                            Modifier.align(Alignment.BottomCenter).padding(bottom = sheetDp).padding(start = 8.dp, end = 8.dp, bottom = 80.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             if (objMode) {
-                                if (objLive().isNotEmpty()) {
+                                val liveSel = objLive()
+                                if (liveSel.isNotEmpty()) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        SelChip("Toparla", false, liveSel.size >= 2) { doGroup() }
+                                        SelChip("Dargat", false, liveSel.any { it.group != 0 }) { doUngroup() }
                                         SelChip("Kopya", false) { doDuplicate() }
                                         SelChip("Poz", false) { deleteObjs() }
                                     }
                                 }
                             } else if (selIdx() >= 0) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    SelChip("Nokat gos", addMode) { addMode = !addMode }
+                                    SelChip("Nokat goş", addMode) { addMode = !addMode }
                                     SelChip("Nokat poz", false, selNode != null) { deleteSelNode() }
-                                    SelChip("Cyzyk poz", false) { deleteSelStroke() }
+                                    SelChip("Çyzyk poz", false) { deleteSelStroke() }
                                 }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 SelChip("Nokat", !objMode) { setObjMode(false) }
-                                SelChip("Obyekt", objMode) { setObjMode(true) }
-                                if (objMode) SelChip("Koplu", multiSel) { multiSel = !multiSel }
+                                SelChip("Obýekt", objMode) { setObjMode(true) }
+                                if (objMode) SelChip("Köplü", multiSel) { multiSel = !multiSel }
                             }
                         }
                     }
 
-                    // zoom indicator: tap = fit the page to the screen
-                    Box(
-                        Modifier.align(Alignment.TopEnd).padding(10.dp)
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(Color(0xFFEEF0F4))
-                            .clickable { fitView() }
-                            .padding(horizontal = 12.dp, vertical = 9.dp)
-                    ) { Text("${(zoom * 100f).roundToInt()}%", fontSize = 12.sp, color = Color(0xFF343A46)) }
-
                     // magic button
                     Box(
-                        Modifier.align(Alignment.BottomEnd).padding(12.dp).size(56.dp)
+                        Modifier.align(Alignment.BottomEnd).padding(bottom = sheetDp).padding(12.dp).size(56.dp)
                             .shadow(4.dp, CircleShape).clip(CircleShape).background(BLUE)
                             .semantics { contentDescription = "Wektor" }
                             .clickable { runMagic() },
@@ -994,14 +1037,14 @@ private fun SketchFixScreen() {
                     ) { Ico(Ic.WAND, Color.White) }
                 }
             }
-            SnackbarHost(snack, Modifier.align(Alignment.TopCenter).padding(top = 12.dp))
-        }
-
         // ---- tool sheet
         if (sheetOpen) {
             Column(
-                Modifier.fillMaxWidth()
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .onSizeChanged { sheetH = it.height }
+                    .shadow(8.dp, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
                     .background(Color.White, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+                    .pointerInput(Unit) { detectTapGestures { } }
                     .padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -1010,41 +1053,25 @@ private fun SketchFixScreen() {
                 }
                 when (tab) {
                     0 -> {
-                        SegBar(
-                            listOf("Galam", "Pozguc", "Saylamak"),
-                            if (selectMode) 2 else if (eraser) 1 else 0,
-                            {
-                                eraser = it == 1
-                                if (it == 2) {
-                                    selectMode = true
-                                } else {
-                                    if (selectMode) { selectStroke(null); addMode = false; fillMode = 0; objSel = emptyList(); objMode = false; multiSel = false }
-                                    selectMode = false
-                                }
-                            }
+                        SegBar(listOf("Galam", "Pozguç"), if (selectMode) -1 else if (eraser) 1 else 0, { setTool(it) })
+                        Text(
+                            if (!selectMode) "Galyňlyk we reňk «Stil» tabynda."
+                            else if (objMode) "Süýşür · burç: ululyk · tegelek: öwür"
+                            else "Nokady süýşür. Täze nokat: «Nokat goş».",
+                            fontSize = 12.sp, color = GREY
                         )
-                        if (selectMode) {
-                            Text(
-                                if (objMode) "Obyekti sayla we suyshur. Ustundaki tegelek - owurmek, burclar - ulylyk. Birnace obyekt ucin Koplu."
-                                else "Cyzyga bas, nokatlary suyshur. Nokat gosmak ucin 'Nokat gos' bas, son cyzyga bas.",
-                                fontSize = 12.sp, color = GREY
-                            )
-                        } else {
-                            LabeledSlider("Galynlyk ${width.toInt()}", width, { width = it }, 2f..24f)
-                        }
                     }
                     1 -> {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilledTonalButton(onClick = { runSmooth() }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) { Text("Awto tekiz", fontSize = 13.sp, maxLines = 1) }
-                            FilledTonalButton(onClick = { runShape() }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) { Text("Sekil", fontSize = 13.sp, maxLines = 1) }
-                            FilledTonalButton(onClick = { runMagic() }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) { Text("Wektor", fontSize = 13.sp, maxLines = 1) }
+                            FilledTonalButton(onClick = { runShape() }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) { Text("Şekil", fontSize = 13.sp, maxLines = 1) }
                         }
                         LabeledSlider("Tekizlik ${(strength * 100).toInt()}%", strength, { strength = it }, 0.1f..0.9f)
                     }
                     2 -> {
                         SegBar(listOf("ABC", "abc", "123"), harpMode.ordinal, { harpMode = HarpMode.values()[it] })
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilledTonalButton(onClick = { runHarp(nusga) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) { Text("Harpy duzet", fontSize = 13.sp, maxLines = 1) }
+                            FilledTonalButton(onClick = { runHarp(nusga) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) { Text("Harpy düzet", fontSize = 13.sp, maxLines = 1) }
                             FilledTonalButton(onClick = { runHarp(1f) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) { Text("Arassa harp", fontSize = 13.sp, maxLines = 1) }
                         }
                         LabeledSlider("Nusga ${(nusga * 100).toInt()}%", nusga, { nusga = it }, 0f..1f)
@@ -1054,7 +1081,7 @@ private fun SketchFixScreen() {
                         }
                     }
                     3 -> {
-                        SegBar(listOf("Cyzyk reng", "Icki reng"), styleSub, { styleSub = it })
+                        SegBar(listOf("Çyzyk reňk", "Içki reňk"), styleSub, { styleSub = it })
                         if (styleSub == 0) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             PALETTE.forEach { c ->
@@ -1071,11 +1098,7 @@ private fun SketchFixScreen() {
                                     .background(if (custom) Color(color) else Color.White)
                                     .border(if (custom) 3.dp else 1.dp, if (custom) BLUE else Color(0x33000000), CircleShape)
                                     .clickable {
-                                        colorTarget = 0
-                                        cr = ((color shr 16) and 0xFF).toFloat()
-                                        cg = ((color shr 8) and 0xFF).toFloat()
-                                        cb = (color and 0xFF).toFloat()
-                                        colorDialog = true
+                                        openColor(0, color)
                                     },
                                 contentAlignment = Alignment.Center
                             ) { if (!custom) Text("+", fontSize = 20.sp, color = Color(0xFF444B59)) }
@@ -1083,25 +1106,22 @@ private fun SketchFixScreen() {
                         Canvas(Modifier.fillMaxWidth().height(36.dp)) {
                             drawLine(Color(color), Offset(24f, size.height / 2), Offset(size.width - 24f, size.height / 2), strokeWidth = width, cap = StrokeCap.Round)
                         }
+                        LabeledSlider("Galyňlyk ${width.toInt()}", width, { width = it }, 2f..24f)
                         } else {
-                            SegBar(listOf("Yok", "Reng", "Gradient"), fillMode, { fillMode = it; styleChange() })
+                            SegBar(listOf("Ýok", "Reňk", "Gradient"), fillMode, { fillMode = it; styleChange() })
                             if (fillMode >= 1) {
-                                Text(if (fillMode == 2) "Birinji reng" else "Icki reng", fontSize = 12.sp, color = GREY)
+                                Text(if (fillMode == 2) "Birinji reňk" else "Içki reňk", fontSize = 12.sp, color = GREY)
                                 ColorRow(FILL_PALETTE, fillColor, { fillColor = it; styleChange() }, {
-                                    colorTarget = 1
-                                    cr = ((fillColor shr 16) and 0xFF).toFloat(); cg = ((fillColor shr 8) and 0xFF).toFloat(); cb = (fillColor and 0xFF).toFloat()
-                                    colorDialog = true
+                                    openColor(1, fillColor)
                                 })
                             }
                             if (fillMode == 2) {
-                                Text("Ikinji reng", fontSize = 12.sp, color = GREY)
+                                Text("Ikinji reňk", fontSize = 12.sp, color = GREY)
                                 ColorRow(FILL_PALETTE, fill2Color, { fill2Color = it; styleChange() }, {
-                                    colorTarget = 2
-                                    cr = ((fill2Color shr 16) and 0xFF).toFloat(); cg = ((fill2Color shr 8) and 0xFF).toFloat(); cb = (fill2Color and 0xFF).toFloat()
-                                    colorDialog = true
+                                    openColor(2, fill2Color)
                                 })
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Burc ${gradAngle.toInt()}", fontSize = 13.sp, color = Color(0xFF343A46), modifier = Modifier.width(108.dp))
+                                    Text("Burç ${gradAngle.toInt()}", fontSize = 13.sp, color = Color(0xFF343A46), modifier = Modifier.width(108.dp))
                                     Slider(
                                         value = gradAngle,
                                         onValueChange = {
@@ -1125,7 +1145,7 @@ private fun SketchFixScreen() {
                                 }
                             }
                             Text(
-                                if (fillTargets().isNotEmpty()) "Saylanan obyekte ulanylyar." else "Taze cyzylan cyzyklara ulanylyar. Bar bolan cyzyk ucin Saylamak gurallyny ulan.",
+                                if (fillTargets().isNotEmpty()) "Saýlanan obýekte ulanylýar." else "Täze çyzyklara. Bar bolany üçin «Saýla».",
                                 fontSize = 12.sp, color = GREY
                             )
                         }
@@ -1133,23 +1153,14 @@ private fun SketchFixScreen() {
                     else -> {
                         val live = objLive()
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            SelChip("Toparla", false, live.size >= 2, Modifier.weight(1f)) { doGroup() }
-                            SelChip("Dargat", false, live.any { it.group != 0 }, Modifier.weight(1f)) { doUngroup() }
-                            SelChip("Kopya", false, live.isNotEmpty(), Modifier.weight(1f)) { doDuplicate() }
-                            SelChip("Poz", false, live.isNotEmpty(), Modifier.weight(1f)) { deleteObjs() }
+                            SelChip("Üstüne", false, live.isNotEmpty(), Modifier.weight(1f)) { reorder(0) }
+                            SelChip("Ýokary", false, live.isNotEmpty(), Modifier.weight(1f)) { reorder(1) }
+                            SelChip("Aşak", false, live.isNotEmpty(), Modifier.weight(1f)) { reorder(2) }
+                            SelChip("Aşagyna", false, live.isNotEmpty(), Modifier.weight(1f)) { reorder(3) }
                         }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            SelChip("Ustune", false, live.isNotEmpty(), Modifier.weight(1f)) { reorder(0) }
-                            SelChip("Yokary", false, live.isNotEmpty(), Modifier.weight(1f)) { reorder(1) }
-                            SelChip("Asak", false, live.isNotEmpty(), Modifier.weight(1f)) { reorder(2) }
-                            SelChip("Asagyna", false, live.isNotEmpty(), Modifier.weight(1f)) { reorder(3) }
-                        }
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            SelChip("Koplu saylama", multiSel) { multiSel = !multiSel }
-                            Text("${live.size} obyekt saylandy", fontSize = 12.sp, color = GREY)
-                        }
+                        Text("${live.size} obýekt saýlandy", fontSize = 12.sp, color = GREY)
                         Column(Modifier.fillMaxWidth().heightIn(max = 150.dp).verticalScroll(rememberScrollState())) {
-                            if (strokes.isEmpty()) Text("Heniz kat yok.", fontSize = 13.sp, color = GREY)
+                            if (strokes.isEmpty()) Text("Heniz kat ýok.", fontSize = 13.sp, color = GREY)
                             for (i in strokes.indices.reversed()) {
                                 val st = strokes[i]
                                 val on = live.any { it === st } || selected === st
@@ -1170,7 +1181,7 @@ private fun SketchFixScreen() {
                                     }
                                     Box(Modifier.size(14.dp).clip(CircleShape).background(Color(st.color)).border(1.dp, Color(0x33000000), CircleShape))
                                     Text(
-                                        "Cyzyk ${i + 1}" + (if (st.group != 0) "  [T${st.group}]" else "") + (if (st.fill != 0) "  + icki" else ""),
+                                        "Çyzyk ${i + 1}" + (if (st.group != 0) "  [T${st.group}]" else "") + (if (st.fill != 0) "  + içki" else ""),
                                         fontSize = 13.sp, color = if (st.hidden) GREY else INK, modifier = Modifier.weight(1f)
                                     )
                                 }
@@ -1181,10 +1192,13 @@ private fun SketchFixScreen() {
             }
         }
 
+            SnackbarHost(snack, Modifier.align(Alignment.TopCenter).padding(top = 12.dp))
+        }
+
         // ---- bottom tabs
         Row(Modifier.fillMaxWidth().background(Color.White)) {
-            NavTab(Ic.PEN, "Cyz", sheetOpen && tab == 0, { pick(0) }, Modifier.weight(1f))
-            NavTab(Ic.WAND, "Duzet", sheetOpen && tab == 1, { pick(1) }, Modifier.weight(1f))
+            NavTab(Ic.PEN, "Çyz", sheetOpen && tab == 0, { pick(0) }, Modifier.weight(1f))
+            NavTab(Ic.WAND, "Düzet", sheetOpen && tab == 1, { pick(1) }, Modifier.weight(1f))
             NavTab(Ic.TEXT, "Harp", sheetOpen && tab == 2, { pick(2) }, Modifier.weight(1f))
             NavTab(Ic.PALETTE, "Stil", sheetOpen && tab == 3, { pick(3) }, Modifier.weight(1f))
             NavTab(Ic.LAYERS, "Katlar", sheetOpen && tab == 4, { pick(4) }, Modifier.weight(1f))
@@ -1197,13 +1211,13 @@ private fun SketchFixScreen() {
             Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text("Eksport", fontSize = 18.sp, fontWeight = FontWeight.Medium, color = INK)
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    ExportCard("SVG", "Wektor, islendik ulylyk", Modifier.weight(1f)) { exportOpen = false; showOriginal = false; svgLauncher.launch("sketchfix.svg") }
+                    ExportCard("SVG", "Wektor, islendik ululyk", Modifier.weight(1f)) { exportOpen = false; showOriginal = false; svgLauncher.launch("sketchfix.svg") }
                     ExportCard("PNG", "Surat", Modifier.weight(1f)) { exportOpen = false; showOriginal = false; pngLauncher.launch("sketchfix.png") }
                 }
-                Text("PNG olcegi", fontSize = 13.sp, color = GREY)
+                Text("PNG ölçegi", fontSize = 13.sp, color = GREY)
                 SegBar(listOf("1x", "2x", "4x"), when (pngScale) { 2 -> 1; 4 -> 2; else -> 0 }, { pngScale = intArrayOf(1, 2, 4)[it] })
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Ayna fon", fontSize = 15.sp, color = Color(0xFF343A46), modifier = Modifier.weight(1f))
+                    Text("Aýna fon", fontSize = 15.sp, color = Color(0xFF343A46), modifier = Modifier.weight(1f))
                     Switch(checked = transparent, onCheckedChange = { transparent = it })
                 }
             }
@@ -1214,21 +1228,21 @@ private fun SketchFixScreen() {
     if (pageDialog) {
         AlertDialog(
             onDismissRequest = { pageDialog = false },
-            title = { Text("Kanwa olcegi") },
+            title = { Text("Kanwa ölçegi") },
             text = {
                 Column {
                     listOf(
                         "Ekran" to Pair(viewW, viewH),
                         "Kwadrat 1080 x 1080" to Pair(1080, 1080),
                         "Portret 1080 x 1350" to Pair(1080, 1350),
-                        "Yatyk 1920 x 1080" to Pair(1920, 1080),
+                        "Ýatyk 1920 x 1080" to Pair(1920, 1080),
                         "Dik 1080 x 1920" to Pair(1080, 1920)
                     ).forEach { (name, wh) ->
                         TextButton(onClick = { pageW = wh.first; pageH = wh.second; pageDialog = false; fitView() }) { Text(name) }
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { pageDialog = false }) { Text("Yap") } }
+            confirmButton = { TextButton(onClick = { pageDialog = false }) { Text("Ýap") } }
         )
     }
 
@@ -1237,14 +1251,14 @@ private fun SketchFixScreen() {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
             title = { Text("Kanwany arassalamalymy?") },
-            text = { Text("Hemme cyzyklar pozular. Yzyna basyp yzyna getirip bolar.") },
+            text = { Text("Ähli çyzyklar pozular. Yzyna basyp yzyna getirip bolar.") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmClear = false
                     if (strokes.isNotEmpty()) { saveUndo(); strokes = emptyList(); current = emptyList(); original = null; showOriginal = false; suggest = null; toast("Kanwa arassalandy.") }
                 }) { Text("Arassala") }
             },
-            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Yatyr") } }
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Ýatyr") } }
         )
     }
 
@@ -1252,27 +1266,67 @@ private fun SketchFixScreen() {
     if (colorDialog) {
         AlertDialog(
             onDismissRequest = { colorDialog = false },
-            title = { Text("Reng sayla") },
+            title = { Text("Reňk saýla") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Box(Modifier.fillMaxWidth().height(40.dp).background(Color(NativeColor.rgb(cr.toInt(), cg.toInt(), cb.toInt())), RoundedCornerShape(10.dp)))
-                    LabeledSlider("R ${cr.toInt()}", cr, { cr = it }, 0f..255f)
-                    LabeledSlider("G ${cg.toInt()}", cg, { cg = it }, 0f..255f)
-                    LabeledSlider("B ${cb.toInt()}", cb, { cb = it }, 0f..255f)
+                var hexText by remember { mutableStateOf<String?>(null) }
+                val picked = NativeColor.HSVToColor(floatArrayOf(ch, cs, cv))
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Box(
+                        Modifier.fillMaxWidth().height(160.dp).clip(RoundedCornerShape(10.dp))
+                            .dragPick { x, y -> cs = x; cv = 1f - y; hexText = null }
+                    ) {
+                        Canvas(Modifier.fillMaxSize()) {
+                            drawRect(Color(NativeColor.HSVToColor(floatArrayOf(ch, 1f, 1f))))
+                            drawRect(Brush.horizontalGradient(listOf(Color.White, Color.White.copy(alpha = 0f))))
+                            drawRect(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0f), Color.Black)))
+                            val c = Offset(cs * size.width, (1f - cv) * size.height)
+                            drawCircle(Color.Black, 11.dp.toPx(), c, style = Stroke(width = 4.dp.toPx()))
+                            drawCircle(Color.White, 11.dp.toPx(), c, style = Stroke(width = 2.dp.toPx()))
+                        }
+                    }
+                    Box(
+                        Modifier.fillMaxWidth().height(28.dp).clip(RoundedCornerShape(14.dp))
+                            .dragPick { x, _ -> ch = x * 360f; hexText = null }
+                    ) {
+                        Canvas(Modifier.fillMaxSize()) {
+                            drawRect(Brush.horizontalGradient((0..6).map { Color(NativeColor.HSVToColor(floatArrayOf(it * 60f, 1f, 1f))) }))
+                            val c = Offset(ch / 360f * size.width, size.height / 2f)
+                            drawCircle(Color.Black, 12.dp.toPx(), c, style = Stroke(width = 4.dp.toPx()))
+                            drawCircle(Color.White, 12.dp.toPx(), c, style = Stroke(width = 2.dp.toPx()))
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Box(Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)).background(Color(picked)).border(1.dp, Color(0x33000000), RoundedCornerShape(10.dp)))
+                        OutlinedTextField(
+                            value = hexText ?: hex(picked).removePrefix("#"),
+                            onValueChange = { v ->
+                                val t = v.uppercase().filter { it in "0123456789ABCDEF" }.take(6)
+                                hexText = t
+                                if (t.length == 6) {
+                                    val a = FloatArray(3)
+                                    NativeColor.colorToHSV((0xFF000000L or t.toLong(16)).toInt(), a)
+                                    ch = a[0]; cs = a[1]; cv = a[2]
+                                }
+                            },
+                            prefix = { Text("#") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val picked = NativeColor.rgb(cr.toInt(), cg.toInt(), cb.toInt())
+                    val picked = NativeColor.HSVToColor(floatArrayOf(ch, cs, cv))
                     colorDialog = false
                     when (colorTarget) {
                         1 -> { fillColor = picked; styleChange() }
                         2 -> { fill2Color = picked; styleChange() }
                         else -> { color = picked; eraser = false }
                     }
-                }) { Text("Sayla") }
+                }) { Text("Saýla") }
             },
-            dismissButton = { TextButton(onClick = { colorDialog = false }) { Text("Yatyr") } }
+            dismissButton = { TextButton(onClick = { colorDialog = false }) { Text("Ýatyr") } }
         )
     }
 }
