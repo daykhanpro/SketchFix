@@ -14,8 +14,8 @@ android {
         applicationId = "com.sketchfix.app"
         minSdk = 29
         targetSdk = 36
-        versionCode = 11
-        versionName = "2.1"
+        versionCode = 12
+        versionName = "2.2"
         ndk { abiFilters += "arm64-v8a" }
     }
 
