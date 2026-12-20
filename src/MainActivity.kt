@@ -46,6 +46,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,6 +67,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
@@ -111,6 +113,10 @@ private fun SketchFixScreen() {
     var canvasW by remember { mutableIntStateOf(900) }
     var canvasH by remember { mutableIntStateOf(1200) }
     val erasedFlag = remember { booleanArrayOf(false) }
+    var harpMode by remember { mutableStateOf(HarpMode.UPPER) }
+    var nusga by remember { mutableFloatStateOf(0.55f) }
+    var align by remember { mutableStateOf(true) }
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(strokes) {
         withContext(Dispatchers.IO) { runCatching { file.writeText(serializeStrokes(strokes)) } }
@@ -118,6 +124,18 @@ private fun SketchFixScreen() {
 
     fun saveUndo() { undo = undo + listOf(strokes); redo = emptyList() }
     fun displayed() = if (showOriginal) original ?: strokes else strokes
+    fun runHarp(alpha: Float) {
+        if (strokes.isEmpty()) { status = "Ilki harp ýaz."; return }
+        val src = strokes
+        val mode = harpMode
+        val al = align
+        status = "Harplar tanalýar..."
+        scope.launch {
+            val r = withContext(Dispatchers.Default) { LetterAI.beautifyAll(src, mode, alpha, al) }
+            if (r.second.isBlank()) status = "Harp tanalmady. Dogry ABC / abc / 123 saýla we has anyk ýaz."
+            else { saveUndo(); original = src; strokes = r.first; showOriginal = false; status = "Tanaldy: ${r.second}" }
+        }
+    }
     fun eraseAt(p: Offset) {
         val kept = strokes.filter { !hit(it, p, 24f + it.width / 2) }
         if (kept.size != strokes.size) {
@@ -189,6 +207,15 @@ private fun SketchFixScreen() {
         }
         Spacer(Modifier.height(5.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
+            Btn("ABC", onClick = { harpMode = HarpMode.UPPER }, modifier = Modifier.weight(1f), filled = harpMode == HarpMode.UPPER)
+            Btn("abc", onClick = { harpMode = HarpMode.LOWER }, modifier = Modifier.weight(1f), filled = harpMode == HarpMode.LOWER)
+            Btn("123", onClick = { harpMode = HarpMode.DIGIT }, modifier = Modifier.weight(1f), filled = harpMode == HarpMode.DIGIT)
+            Btn("HARP", onClick = { runHarp(nusga) }, modifier = Modifier.weight(1.1f), filled = true)
+            Btn("NUSGA", onClick = { runHarp(1f) }, modifier = Modifier.weight(1.2f), filled = true)
+            Btn("HATAR", onClick = { align = !align; status = if (align) "Hatar tekizlemek: açyk." else "Hatar tekizlemek: ýapyk." }, modifier = Modifier.weight(1.1f), filled = align)
+        }
+        Spacer(Modifier.height(5.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
             Btn("GALAM", onClick = { eraser = false }, modifier = Modifier.weight(1f), filled = !eraser)
             Btn("PÖZGÜÇ", onClick = { eraser = true }, modifier = Modifier.weight(1f), filled = eraser)
             Btn("YZYNA", onClick = {
@@ -252,6 +279,10 @@ private fun SketchFixScreen() {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Tekizlik ${(strength * 100).toInt()}%", fontSize = 12.sp, color = Color(0xFF343A46), modifier = Modifier.width(92.dp))
             Slider(value = strength, onValueChange = { strength = it }, valueRange = 0.1f..0.9f, modifier = Modifier.weight(1f))
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Nusga ${(nusga * 100).toInt()}%", fontSize = 12.sp, color = Color(0xFF343A46), modifier = Modifier.width(92.dp))
+            Slider(value = nusga, onValueChange = { nusga = it }, valueRange = 0f..1f, modifier = Modifier.weight(1f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
             Btn(if (bg == null) "SURAT" else "SURATY AÝYR", onClick = {
