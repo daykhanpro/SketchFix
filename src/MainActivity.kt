@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -110,7 +111,6 @@ private fun SketchFixScreen() {
     var canvasW by remember { mutableIntStateOf(900) }
     var canvasH by remember { mutableIntStateOf(1200) }
     val erasedFlag = remember { booleanArrayOf(false) }
-    val rec = remember { Recognizer(activity) }
 
     LaunchedEffect(strokes) {
         withContext(Dispatchers.IO) { runCatching { file.writeText(serializeStrokes(strokes)) } }
@@ -146,7 +146,7 @@ private fun SketchFixScreen() {
         }
     }
 
-    Column(Modifier.fillMaxSize().background(Color(0xFFF4F5F7)).padding(12.dp)) {
+    Column(Modifier.fillMaxSize().background(Color(0xFFF4F5F7)).safeDrawingPadding().padding(12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
             Column {
                 Text("SketchFix+", style = MaterialTheme.typography.titleLarge, color = Color(0xFF151922))
@@ -172,12 +172,14 @@ private fun SketchFixScreen() {
                 if (n == 0) status = "Şekil tapylmady (çyzyk, tegelek, üçburç, gönüburç)."
                 else { saveUndo(); original = strokes; strokes = res; showOriginal = false; status = "$n şekil düzedildi." }
             }, modifier = Modifier.weight(1.2f), filled = true)
-            Btn("TANA", onClick = {
+            Btn("WEKTOR", onClick = {
                 if (strokes.isEmpty()) status = "Ilki bir zat çyz."
-                else if (!rec.ready) status = "Model ýok: assets/ papkasyna quickdraw_model.tflite we labels.txt goşuň."
                 else {
-                    val r = rec.top(strokes)
-                    status = if (r.isEmpty()) "Tanalmady." else "Meňzeýär: " + r.joinToString(", ") { "${it.first} ${(it.second * 100).toInt()}%" }
+                    val res = strokes.map { st ->
+                        st.copy(points = ShapeFix.recognize(st.points) ?: Beautify.stroke(st.points) ?: st.points)
+                    }.let { Beautify.joinEnds(it) }
+                    saveUndo(); original = strokes; strokes = res; showOriginal = false
+                    status = "Wektor: çyzyklar, egriler we burçlar düzedildi."
                 }
             }, modifier = Modifier.weight(1f), filled = true)
             Btn(if (showOriginal) "DÜZEDILEN" else "ÖŇ / SOŇ", onClick = {
