@@ -2,6 +2,7 @@ package com.sketchfix.app
 
 import android.graphics.Path as NativePath
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Path
 import java.util.Locale
 import kotlin.math.abs
@@ -32,22 +33,26 @@ internal data class InkStroke(
     /** Second gradient colour (ARGB). 0 = solid fill, otherwise linear gradient fill -> fill2. */
     val fill2: Int = 0,
     /** Gradient direction in degrees (0 = left to right, 90 = top to bottom). */
-    val gradAngle: Float = 0f
+    val gradAngle: Float = 0f,
+    /** Group id (0 = not grouped). Strokes with the same id move / rotate / scale together. */
+    val group: Int = 0,
+    /** Hidden layers are not drawn, not exported and cannot be hit. */
+    val hidden: Boolean = false
 ) {
     val vec: List<Seg> by lazy { segs ?: Beautify.fitFree(points) }
     val path: Path by lazy { segsToPath(vec) }
 }
 
 internal fun InkStroke.withPoints(p: List<Offset>, s: List<Seg>? = null): InkStroke =
-    InkStroke(p, color, width, s, fill, fill2, gradAngle)
+    InkStroke(p, color, width, s, fill, fill2, gradAngle, group, hidden)
 
 /** Same stroke with a new vector description (used by the node editor). */
 internal fun InkStroke.withSegs(s: List<Seg>): InkStroke =
-    InkStroke(sampleSegs(s), color, width, s, fill, fill2, gradAngle)
+    InkStroke(sampleSegs(s), color, width, s, fill, fill2, gradAngle, group, hidden)
 
 /** Same stroke with a new fill / gradient. */
 internal fun InkStroke.withFill(f1: Int, f2: Int, angle: Float): InkStroke =
-    InkStroke(points, color, width, segs, f1, f2, angle)
+    InkStroke(points, color, width, segs, f1, f2, angle, group, hidden)
 
 internal fun segsToPath(segs: List<Seg>): Path {
     val p = Path()
@@ -299,4 +304,36 @@ internal fun pointInPoly(p: Offset, poly: List<Offset>): Boolean {
         j = i
     }
     return inside
+}
+
+
+// ---------------------------------------------------------------- layers / object operations
+
+internal fun InkStroke.withGroup(g: Int): InkStroke = InkStroke(points, color, width, segs, fill, fill2, gradAngle, g, hidden)
+
+internal fun InkStroke.withHidden(h: Boolean): InkStroke = InkStroke(points, color, width, segs, fill, fill2, gradAngle, group, h)
+
+/** Applies a point transform (move / rotate / scale) to the whole stroke. dAngle rotates the gradient too. */
+internal fun InkStroke.transformed(f: (Offset) -> Offset, dAngle: Float = 0f): InkStroke {
+    val ns = vec.map { Seg(f(it.a), it.c1?.let(f), it.c2?.let(f), f(it.b)) }
+    val ang = (((gradAngle + dAngle) % 360f) + 360f) % 360f
+    return InkStroke(points.map(f), color, width, ns, fill, fill2, ang, group, hidden)
+}
+
+/** Bounding box of the strokes (curves sampled, half the line width added). */
+internal fun boundsOf(list: List<InkStroke>): Rect? {
+    var minX = Float.MAX_VALUE; var minY = Float.MAX_VALUE
+    var maxX = -Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
+    var any = false
+    for (st in list) {
+        val hw = st.width / 2f
+        for (p in sampleSegs(st.vec)) {
+            any = true
+            if (p.x - hw < minX) minX = p.x - hw
+            if (p.y - hw < minY) minY = p.y - hw
+            if (p.x + hw > maxX) maxX = p.x + hw
+            if (p.y + hw > maxY) maxY = p.y + hw
+        }
+    }
+    return if (any) Rect(minX, minY, maxX, maxY) else null
 }
